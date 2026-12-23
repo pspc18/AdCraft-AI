@@ -54,6 +54,7 @@ def build_meta_oauth_url(redirect_uri: str, state: str) -> str:
         "redirect_uri": redirect_uri,
         "state": state,
         "response_type": "code",
+        "display": "touch",
     }
     config_id = settings.META_LOGIN_CONFIG_ID.strip()
     if config_id:

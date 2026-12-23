@@ -8,7 +8,8 @@ from threading import Lock
 from typing import Dict, Optional, Tuple
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, UploadFile, status
-from fastapi.responses import FileResponse, HTMLResponse
+from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse
+from urllib.parse import urlencode
 from sqlalchemy.orm import Session
 
 from app.config import get_settings
@@ -34,10 +35,26 @@ logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/instagram", tags=["Instagram Graph API"])
 settings = get_settings()
 
-# Short-lived single-use OAuth CSRF state -> (user_id, redirect_uri, created_ts)
-_OAUTH_STATES: Dict[str, Tuple[int, str, float]] = {}
+# Short-lived single-use OAuth CSRF state -> (user_id, redirect_uri, return_url, created_ts)
+_OAUTH_STATES: Dict[str, Tuple[int, str, Optional[str], float]] = {}
 _OAUTH_LOCK = Lock()
 _OAUTH_STATE_TTL = 600.0
+
+
+def _sanitize_return_url(return_url: Optional[str]) -> Optional[str]:
+    if not return_url:
+        return None
+    cleaned = return_url.strip()
+    allowed_prefixes = ("exp://", "exps://", "adcraftai://", "promoai://", "https://")
+    if any(cleaned.startswith(p) for p in allowed_prefixes):
+        return cleaned
+    return None
+
+
+def _build_app_redirect(return_url: str, params: Dict[str, str]) -> RedirectResponse:
+    sep = "&" if "?" in return_url else "?"
+    target = f"{return_url}{sep}{urlencode(params)}"
+    return RedirectResponse(url=target, status_code=302)
 
 
 def _is_oauth_configured() -> bool:
@@ -159,12 +176,13 @@ def get_instagram_status(
 @router.get("/oauth/start", response_model=InstagramOAuthStartResponse)
 def start_instagram_oauth(
     request: Request,
+    return_url: Optional[str] = Query(default=None),
     current_user: User = Depends(get_current_user),
 ) -> InstagramOAuthStartResponse:
     """
     Generates a 1-click Meta Unified Login OAuth URL for the currently signed-in
-    user so they can connect Instagram by logging in with their normal Instagram
-    / Facebook account — no tokens or IDs needed!
+    user so they can connect Instagram inside an in-app auth browser session —
+    no tokens or IDs needed!
     """
     if not _is_oauth_configured():
         raise HTTPException(
@@ -173,14 +191,15 @@ def start_instagram_oauth(
         )
 
     redirect_uri = _resolve_oauth_redirect_uri(request)
+    safe_return_url = _sanitize_return_url(return_url)
     state = secrets.token_urlsafe(24)
     now = time.monotonic()
     with _OAUTH_LOCK:
         # Clean expired states
-        expired = [k for k, (_, _, ts) in _OAUTH_STATES.items() if now - ts > _OAUTH_STATE_TTL]
+        expired = [k for k, (_, _, _, ts) in _OAUTH_STATES.items() if now - ts > _OAUTH_STATE_TTL]
         for k in expired:
             _OAUTH_STATES.pop(k, None)
-        _OAUTH_STATES[state] = (current_user.id, redirect_uri, now)
+        _OAUTH_STATES[state] = (current_user.id, redirect_uri, safe_return_url, now)
 
     auth_url = build_meta_oauth_url(redirect_uri=redirect_uri, state=state)
     return InstagramOAuthStartResponse(
@@ -197,53 +216,55 @@ def instagram_oauth_callback(
     error: Optional[str] = Query(default=None),
     error_description: Optional[str] = Query(default=None),
     db: Session = Depends(get_db),
-) -> HTMLResponse:
+):
     """
-    Browser redirect target from Meta Unified Login. Exchanges the authorization
-    code for a never-expiring System-User Access Token, resolves the user's
-    Instagram Business/Creator account, and stores it in SQLite.
+    Redirect target from Meta Unified Login. Exchanges the authorization code
+    for a never-expiring System-User Access Token, resolves the user's
+    Instagram Business/Creator account, stores it in SQLite, and redirects
+    straight back into the mobile app to auto-close the in-app browser sheet.
     """
+    entry = None
+    if state:
+        with _OAUTH_LOCK:
+            entry = _OAUTH_STATES.pop(state, None)
+
+    return_url: Optional[str] = entry[2] if entry else None
+
     if error:
+        err_msg = error_description or error
+        if return_url:
+            return _build_app_redirect(return_url, {"status": "error", "message": err_msg})
         return HTMLResponse(
-            content=_render_oauth_result_html(
-                False,
-                "Instagram Login Cancelled",
-                error_description or error,
-            ),
+            content=_render_oauth_result_html(False, "Instagram Login Cancelled", err_msg),
             status_code=200,
         )
 
     if not code or not state:
+        err_msg = "Meta did not return an authorization code. Please try connecting again from the app."
+        if return_url:
+            return _build_app_redirect(return_url, {"status": "error", "message": err_msg})
         return HTMLResponse(
-            content=_render_oauth_result_html(
-                False,
-                "Missing Authorization Code",
-                "Meta did not return an authorization code. Please try connecting again from the app.",
-            ),
+            content=_render_oauth_result_html(False, "Missing Authorization Code", err_msg),
             status_code=400,
         )
-
-    with _OAUTH_LOCK:
-        entry = _OAUTH_STATES.pop(state, None)
 
     if not entry:
         return HTMLResponse(
             content=_render_oauth_result_html(
                 False,
                 "Login Session Expired",
-                "This Instagram login link expired or was already used. Tap 'Continue with Instagram' in the app again.",
+                "This Instagram login link expired or was already used. Tap 'Connect Instagram Account' in the app again.",
             ),
             status_code=400,
         )
 
-    user_id, redirect_uri, created_ts = entry
+    user_id, redirect_uri, return_url, created_ts = entry
     if time.monotonic() - created_ts > _OAUTH_STATE_TTL:
+        err_msg = "Login session expired. Please tap Connect Instagram again."
+        if return_url:
+            return _build_app_redirect(return_url, {"status": "error", "message": err_msg})
         return HTMLResponse(
-            content=_render_oauth_result_html(
-                False,
-                "Login Session Expired",
-                "Please tap 'Continue with Instagram' in the app to start a fresh login.",
-            ),
+            content=_render_oauth_result_html(False, "Login Session Expired", err_msg),
             status_code=400,
         )
 
@@ -252,12 +273,10 @@ def instagram_oauth_callback(
         info = verify_instagram_credentials(access_token=access_token)
     except Exception as exc:
         logger.exception("Instagram OAuth callback failed for user %s", user_id)
+        if return_url:
+            return _build_app_redirect(return_url, {"status": "error", "message": str(exc)})
         return HTMLResponse(
-            content=_render_oauth_result_html(
-                False,
-                "Could Not Connect Instagram",
-                str(exc),
-            ),
+            content=_render_oauth_result_html(False, "Could Not Connect Instagram", str(exc)),
             status_code=400,
         )
 
@@ -286,6 +305,15 @@ def instagram_oauth_callback(
     db.commit()
 
     handle = f"@{info['username']}" if info.get("username") else info["ig_user_id"]
+    if return_url:
+        return _build_app_redirect(
+            return_url,
+            {
+                "status": "success",
+                "username": info.get("username") or "",
+                "ig_user_id": info["ig_user_id"],
+            },
+        )
     return HTMLResponse(
         content=_render_oauth_result_html(
             True,
