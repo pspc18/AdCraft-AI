@@ -54,13 +54,11 @@ def build_meta_oauth_url(redirect_uri: str, state: str) -> str:
         "redirect_uri": redirect_uri,
         "state": state,
         "response_type": "code",
-        "display": "touch",
     }
     config_id = settings.META_LOGIN_CONFIG_ID.strip()
     if config_id:
         params["config_id"] = config_id
         params["override_default_response_type"] = "true"
-        params["prompt"] = "login"
     else:
         params["scope"] = (
             "instagram_basic,instagram_content_publish,pages_show_list,pages_read_engagement"
