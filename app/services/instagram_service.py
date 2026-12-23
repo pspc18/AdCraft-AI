@@ -48,22 +48,27 @@ def build_meta_oauth_url(redirect_uri: str, state: str) -> str:
     if not app_id:
         raise RuntimeError("META_APP_ID is not configured on the backend.")
 
+    config_id = settings.META_LOGIN_CONFIG_ID.strip()
+    if config_id:
+        params: Dict[str, str] = {
+            "client_id": app_id,
+            "config_id": config_id,
+            "display": "popup",
+            "override_default_response_type": "true",
+            "redirect_uri": redirect_uri,
+            "response_type": "code",
+            "state": state,
+        }
+        return f"https://www.facebook.com/dialog/oauth?{urlencode(params)}"
+
     ver = settings.INSTAGRAM_GRAPH_VERSION.strip() or "v22.0"
-    params: Dict[str, str] = {
+    params = {
         "client_id": app_id,
         "redirect_uri": redirect_uri,
         "state": state,
         "response_type": "code",
+        "scope": "instagram_basic,instagram_content_publish,pages_show_list,pages_read_engagement",
     }
-    config_id = settings.META_LOGIN_CONFIG_ID.strip()
-    if config_id:
-        params["config_id"] = config_id
-        params["override_default_response_type"] = "true"
-    else:
-        params["scope"] = (
-            "instagram_basic,instagram_content_publish,pages_show_list,pages_read_engagement"
-        )
-
     return f"https://www.facebook.com/{ver}/dialog/oauth?{urlencode(params)}"
 
 
