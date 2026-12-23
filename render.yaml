@@ -1,0 +1,35 @@
+services:
+  - type: web
+    name: adcraft-ai-backend
+    runtime: python
+    plan: free
+    buildCommand: pip install -r requirements.txt
+    startCommand: uvicorn app.main:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /health
+    envVars:
+      - key: PYTHON_VERSION
+        value: "3.11.9"
+      - key: VIDEO_PROVIDER
+        value: "google"
+      - key: BANNER_PROVIDER
+        value: "google"
+      - key: CORS_ORIGINS
+        value: "*"
+      - key: INSTAGRAM_GRAPH_VERSION
+        value: "v22.0"
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: FAL_KEY
+        sync: false
+      - key: JWT_SECRET
+        generateValue: true
+      - key: META_APP_ID
+        sync: false
+      - key: META_APP_SECRET
+        sync: false
+      - key: META_LOGIN_CONFIG_ID
+        sync: false
+      - key: PUBLIC_BASE_URL
+        sync: false
+      - key: META_REDIRECT_URI
+        sync: false

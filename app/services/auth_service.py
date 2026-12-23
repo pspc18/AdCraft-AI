@@ -1,0 +1,35 @@
+from datetime import datetime, timedelta, timezone
+from typing import Any, Dict, Optional
+import jwt
+
+from app.config import get_settings
+
+settings = get_settings()
+
+
+def create_access_token(user_id: int, phone: str) -> str:
+    now = datetime.now(timezone.utc)
+    expire = now + timedelta(minutes=settings.JWT_EXPIRE_MINUTES)
+    payload: Dict[str, Any] = {
+        "sub": str(user_id),
+        "phone": phone,
+        "iat": now,
+        "exp": expire,
+    }
+    return jwt.encode(payload, settings.JWT_SECRET, algorithm=settings.JWT_ALGORITHM)
+
+
+def decode_access_token(token: str) -> Optional[Dict[str, Any]]:
+    try:
+        payload = jwt.decode(
+            token,
+            settings.JWT_SECRET,
+            algorithms=[settings.JWT_ALGORITHM],
+        )
+        return payload
+    except jwt.PyJWTError:
+        return None
+
+
+def verify_mock_otp(otp: str) -> bool:
+    return otp.strip() in {settings.MOCK_OTP, "123456", "1234"}

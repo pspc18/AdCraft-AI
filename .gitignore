@@ -1,0 +1,30 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.pytest_cache/
+
+# Virtual Environments
+venv/
+.venv/
+env/
+
+# Environment & Secrets (NEVER commit real keys!)
+.env
+.env.local
+.env.*.local
+
+# Local SQLite database & runtime generated media
+*.db
+*.sqlite
+*.sqlite3
+storage/temp_videos/
+storage/temp_ig/
+storage/logos/
+
+# OS / IDE
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

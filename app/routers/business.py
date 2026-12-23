@@ -1,0 +1,183 @@
+from pathlib import Path
+from fastapi import APIRouter, Depends, File, HTTPException, UploadFile, status
+from fastapi.responses import FileResponse
+from sqlalchemy.orm import Session
+
+from app.config import get_settings
+from app.database import get_db
+from app.dependencies import get_current_user
+from app.models import BusinessProfile, User
+from app.schemas import (
+    BusinessProfileIn,
+    BusinessProfileOut,
+    LogoUploadResponse,
+    OfferSuggestionsRequest,
+    OfferSuggestionsResponse,
+)
+from app.services.gemini_service import generate_offer_suggestions
+from app.services.image_service import compress_and_save_logo
+
+router = APIRouter(prefix="/business", tags=["Business Profile"])
+settings = get_settings()
+
+ALLOWED_IMAGE_TYPES = {"image/png", "image/jpeg", "image/jpg", "image/webp"}
+MAX_LOGO_BYTES = 10 * 1024 * 1024  # 10 MB upload cap before compression
+
+
+def _profile_to_out(profile: BusinessProfile) -> BusinessProfileOut:
+    logo_url = f"/api/business/logo/{profile.user_id}" if profile.logo_path else None
+    return BusinessProfileOut(
+        id=profile.id,
+        user_id=profile.user_id,
+        business_name=profile.business_name,
+        industry_category=profile.industry_category,
+        tagline=profile.tagline,
+        primary_color=profile.primary_color,
+        secondary_color=profile.secondary_color,
+        target_audience=profile.target_audience,
+        default_language=profile.default_language,
+        brand_tone=profile.brand_tone,
+        store_address=profile.store_address,
+        whatsapp_number=profile.whatsapp_number,
+        instagram_or_website=profile.instagram_or_website,
+        logo_url=logo_url,
+        created_at=profile.created_at,
+        updated_at=profile.updated_at,
+    )
+
+
+@router.get("/profile", response_model=BusinessProfileOut)
+def get_business_profile(
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> BusinessProfileOut:
+    profile = (
+        db.query(BusinessProfile)
+        .filter(BusinessProfile.user_id == current_user.id)
+        .first()
+    )
+    if profile is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Business profile not found. Please complete onboarding.",
+        )
+    return _profile_to_out(profile)
+
+
+@router.post("/profile", response_model=BusinessProfileOut)
+def upsert_business_profile(
+    payload: BusinessProfileIn,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> BusinessProfileOut:
+    profile = (
+        db.query(BusinessProfile)
+        .filter(BusinessProfile.user_id == current_user.id)
+        .first()
+    )
+
+    if profile is None:
+        profile = BusinessProfile(user_id=current_user.id, **payload.model_dump())
+        db.add(profile)
+    else:
+        for field, value in payload.model_dump().items():
+            setattr(profile, field, value)
+
+    current_user.is_onboarded = True
+    db.commit()
+    db.refresh(profile)
+    return _profile_to_out(profile)
+
+
+@router.post("/logo", response_model=LogoUploadResponse)
+async def upload_brand_logo(
+    file: UploadFile = File(...),
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> LogoUploadResponse:
+    if file.content_type not in ALLOWED_IMAGE_TYPES:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Unsupported image format. Upload PNG, JPG, or WEBP.",
+        )
+
+    raw_bytes = await file.read()
+    if not raw_bytes:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Uploaded logo file is empty.",
+        )
+    if len(raw_bytes) > MAX_LOGO_BYTES:
+        raise HTTPException(
+            status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+            detail="Logo file exceeds 10 MB limit.",
+        )
+
+    destination = settings.LOGOS_DIR / f"user_{current_user.id}.png"
+    try:
+        compress_and_save_logo(raw_bytes, destination)
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Invalid image file: {exc}",
+        ) from exc
+
+    profile = (
+        db.query(BusinessProfile)
+        .filter(BusinessProfile.user_id == current_user.id)
+        .first()
+    )
+    if profile is None:
+        profile = BusinessProfile(
+            user_id=current_user.id,
+            business_name="My Brand",
+            industry_category="Other",
+            logo_path=str(destination),
+        )
+        db.add(profile)
+    else:
+        profile.logo_path = str(destination)
+
+    db.commit()
+
+    return LogoUploadResponse(
+        message="Logo compressed and saved successfully.",
+        logo_url=f"/api/business/logo/{current_user.id}",
+    )
+
+
+@router.get("/logo/{user_id}")
+def get_brand_logo(user_id: int, db: Session = Depends(get_db)) -> FileResponse:
+    profile = (
+        db.query(BusinessProfile)
+        .filter(BusinessProfile.user_id == user_id)
+        .first()
+    )
+    if profile is None or not profile.logo_path:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Brand logo not found.",
+        )
+
+    logo_file = Path(profile.logo_path)
+    if not logo_file.exists():
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Logo file missing on disk.",
+        )
+
+    return FileResponse(logo_file, media_type="image/png")
+
+
+@router.post("/ai-offer-suggestions", response_model=OfferSuggestionsResponse)
+def ai_offer_suggestions(
+    payload: OfferSuggestionsRequest,
+    current_user: User = Depends(get_current_user),
+) -> OfferSuggestionsResponse:
+    try:
+        return generate_offer_suggestions(payload)
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=f"Could not generate AI suggestions: {exc}",
+        ) from exc

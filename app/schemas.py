@@ -1,0 +1,216 @@
+import re
+from datetime import datetime
+from typing import List, Literal, Optional
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+
+
+INDIAN_PHONE_REGEX = re.compile(r"^[6-9]\d{9}$")
+
+
+def validate_indian_phone(value: str) -> str:
+    cleaned = re.sub(r"\D", "", value)
+    if cleaned.startswith("91") and len(cleaned) == 12:
+        cleaned = cleaned[2:]
+    if not INDIAN_PHONE_REGEX.match(cleaned):
+        raise ValueError("Enter a valid 10-digit Indian mobile number starting with 6-9.")
+    return cleaned
+
+
+# --- Auth Schemas ---
+
+class SendOtpRequest(BaseModel):
+    phone: str = Field(..., description="10-digit Indian mobile number")
+
+    @field_validator("phone")
+    @classmethod
+    def check_phone(cls, v: str) -> str:
+        return validate_indian_phone(v)
+
+
+class SendOtpResponse(BaseModel):
+    message: str
+    phone: str
+    account_exists: bool = False
+    is_onboarded: bool = False
+    business_name: Optional[str] = None
+
+
+class VerifyOtpRequest(BaseModel):
+    phone: str
+    otp: str = Field(..., min_length=4, max_length=6)
+
+    @field_validator("phone")
+    @classmethod
+    def check_phone(cls, v: str) -> str:
+        return validate_indian_phone(v)
+
+    @field_validator("otp")
+    @classmethod
+    def check_otp_digits(cls, v: str) -> str:
+        if not v.isdigit() or len(v) not in (4, 6):
+            raise ValueError("OTP must be a 6-digit numeric code.")
+        return v
+
+
+class UserOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    phone: str
+    is_onboarded: bool
+    created_at: datetime
+
+
+class AuthResponse(BaseModel):
+    access_token: str
+    token_type: str = "bearer"
+    is_new_user: bool = False
+    user: UserOut
+
+
+# --- Business Profile Schemas ---
+
+class BusinessProfileIn(BaseModel):
+    business_name: str = Field(..., min_length=2, max_length=150)
+    industry_category: str = Field(..., min_length=2, max_length=80)
+    tagline: str = Field(default="", max_length=200)
+    primary_color: str = Field(default="#6366F1", max_length=20)
+    secondary_color: str = Field(default="#F59E0B", max_length=20)
+    target_audience: str = Field(default="Youth", max_length=120)
+    default_language: Literal["Hindi", "Hinglish", "English"] = "Hinglish"
+    brand_tone: Literal["Energetic", "Luxury", "Friendly", "Festive"] = "Energetic"
+    store_address: str = Field(default="", max_length=250)
+    whatsapp_number: str = Field(default="", max_length=20)
+    instagram_or_website: str = Field(default="", max_length=200)
+
+
+class BusinessProfileOut(BusinessProfileIn):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    user_id: int
+    logo_url: Optional[str] = None
+    created_at: datetime
+    updated_at: datetime
+
+
+class LogoUploadResponse(BaseModel):
+    message: str
+    logo_url: str
+
+
+class OfferSuggestionItem(BaseModel):
+    product: str
+    offer: str
+    tag: str = "AI Pick"
+
+
+class OfferSuggestionsRequest(BaseModel):
+    business_name: str = Field(..., min_length=1, max_length=150)
+    industry_category: str = Field(..., min_length=2, max_length=80)
+    tagline: str = Field(default="", max_length=200)
+    language: str = Field(default="English", max_length=30)
+
+
+class OfferSuggestionsResponse(BaseModel):
+    suggestions: List[OfferSuggestionItem]
+    cached: bool = False
+
+
+# --- AI Generation Schemas ---
+
+class BannerGenerateRequest(BaseModel):
+    campaign_title: str = Field(..., min_length=2, max_length=120)
+    offer_text: str = Field(..., min_length=2, max_length=160)
+    language: Literal["Hindi", "Hinglish", "English"] = "Hinglish"
+    aspect_ratio: Literal["9:16", "1:1", "16:9", "4:5"] = "9:16"
+    custom_instructions: str = Field(default="", max_length=600)
+
+
+class VideoGenerateRequest(BaseModel):
+    campaign_title: str = Field(..., min_length=2, max_length=120)
+    offer_text: str = Field(..., min_length=2, max_length=160)
+    language: Literal["Hindi", "Hinglish", "English"] = "Hinglish"
+    aspect_ratio: Literal["9:16", "16:9", "1:1"] = "9:16"
+    duration_seconds: int = Field(default=10, ge=3, le=15)
+    generate_audio: bool = True
+    custom_instructions: str = Field(default="", max_length=800)
+
+
+class VideoJobCreateResponse(BaseModel):
+    job_id: str
+    status: Literal["processing", "completed", "failed"]
+    optimized_prompt: str
+    voiceover_script: str
+    model_used: str = ""
+    is_demo: bool = False
+    message: str
+
+
+class VideoJobStatusResponse(BaseModel):
+    job_id: str
+    status: Literal["processing", "completed", "failed"]
+    download_url: Optional[str] = None
+    error: Optional[str] = None
+    optimized_prompt: Optional[str] = None
+    voiceover_script: Optional[str] = None
+    model_used: Optional[str] = None
+    is_demo: bool = False
+
+
+class AdScriptGenerateRequest(BaseModel):
+    campaign_title: str = Field(..., min_length=2, max_length=120)
+    offer_text: str = Field(..., min_length=2, max_length=160)
+    language: Literal["Hindi", "Hinglish", "English"] = "Hinglish"
+    duration_seconds: Literal[8, 15, 30] = 15
+    custom_instructions: str = Field(default="", max_length=500)
+
+
+class ScriptScene(BaseModel):
+    time_range: str
+    visual: str
+    spoken_line: str
+
+
+class AdScriptGenerateResponse(BaseModel):
+    headline: str
+    hook: str
+    voiceover_script: str
+    scenes: List[ScriptScene]
+    veo_visual_prompt: str
+    instagram_caption: str
+    hashtags: List[str]
+    model_used: str
+
+
+# --- Instagram Graph API Schemas ---
+
+class InstagramConnectRequest(BaseModel):
+    access_token: str = Field(..., min_length=20, max_length=1024)
+    ig_user_id: str = Field(default="", max_length=64)
+
+
+class InstagramStatusResponse(BaseModel):
+    connected: bool
+    ig_user_id: Optional[str] = None
+    username: Optional[str] = None
+    name: Optional[str] = None
+    profile_picture_url: Optional[str] = None
+    image_hosting_ready: bool = False
+    oauth_configured: bool = False
+    redirect_uri: Optional[str] = None
+    source: Literal["none", "account", "env"] = "none"
+
+
+class InstagramOAuthStartResponse(BaseModel):
+    auth_url: str
+    redirect_uri: str
+    configured: bool = True
+
+
+class InstagramPublishResponse(BaseModel):
+    success: bool
+    instagram_media_id: str
+    permalink: Optional[str] = None
+    placement: str
+    message: str
