@@ -8,7 +8,7 @@ from threading import Lock
 from typing import Dict, Optional, Tuple
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, UploadFile, status
-from fastapi.responses import FileResponse, HTMLResponse
+from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse
 from urllib.parse import urlencode
 from sqlalchemy.orm import Session
 
@@ -142,13 +142,16 @@ def _build_app_return_html(
     subtitle: str,
     params: Dict[str, str],
     status_code: int = 200,
-) -> HTMLResponse:
-    target = None
+):
     if return_url:
         sep = "&" if "?" in return_url else "?"
         target = f"{return_url}{sep}{urlencode(params)}"
+        # Direct HTTP 302 redirect is intercepted immediately by Expo
+        # WebBrowser.openAuthSessionAsync (Android Chrome Custom Tab & iOS ASWebAuth)
+        # to auto-close the in-app login sheet and hand params back to React Native.
+        return RedirectResponse(url=target, status_code=302)
     return HTMLResponse(
-        content=_render_oauth_result_html(success, title, subtitle, app_return_url=target),
+        content=_render_oauth_result_html(success, title, subtitle, app_return_url=None),
         status_code=status_code,
     )
 

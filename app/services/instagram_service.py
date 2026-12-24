@@ -150,6 +150,43 @@ def _discover_ig_id_from_debug_token(access_token: str) -> Optional[str]:
     return None
 
 
+def _discover_ig_from_assigned_accounts(access_token: str) -> Optional[Dict[str, str]]:
+    """
+    Primary official endpoint for Meta Unified Login System-User Access Tokens (SUAT):
+    GET /{ver}/me/assigned_instagram_accounts
+    """
+    for fields in ("id,username,name,profile_picture_url", "id,username"):
+        try:
+            resp = requests.get(
+                _graph_url("me/assigned_instagram_accounts"),
+                params={
+                    "fields": fields,
+                    "access_token": access_token,
+                },
+                timeout=20,
+            )
+            if not resp.ok:
+                logger.info(
+                    "me/assigned_instagram_accounts (%s) returned %s: %s",
+                    fields,
+                    resp.status_code,
+                    resp.text[:250],
+                )
+                continue
+            items = resp.json().get("data") or []
+            for acc in items:
+                if isinstance(acc, dict) and acc.get("id"):
+                    return {
+                        "ig_user_id": str(acc["id"]),
+                        "username": str(acc.get("username") or ""),
+                        "name": str(acc.get("name") or acc.get("username") or ""),
+                        "profile_picture_url": str(acc.get("profile_picture_url") or ""),
+                    }
+        except Exception:
+            logger.debug("me/assigned_instagram_accounts lookup failed", exc_info=True)
+    return None
+
+
 def _discover_ig_from_businesses(access_token: str) -> Optional[Dict[str, str]]:
     """
     Secondary discovery for Business Portfolio SUAT tokens via /me/businesses.
@@ -195,19 +232,25 @@ def verify_instagram_credentials(
     target_id = ig_user_id.strip()
 
     if not target_id:
-        # 1) Try Meta Unified Login granular_scopes discovery first (works even without Page scope!)
+        # 1) Official Meta Unified Login SUAT endpoint: /me/assigned_instagram_accounts
+        assigned = _discover_ig_from_assigned_accounts(token)
+        if assigned:
+            return assigned
+
+    if not target_id:
+        # 2) Fallback: Meta Unified Login granular_scopes discovery via /debug_token
         discovered_id = _discover_ig_id_from_debug_token(token)
         if discovered_id:
             target_id = discovered_id
 
     if not target_id:
-        # 2) Try Business Portfolio owned Instagram accounts (/me/businesses)
+        # 3) Fallback: Business Portfolio owned Instagram accounts (/me/businesses)
         biz_ig = _discover_ig_from_businesses(token)
         if biz_ig:
             return biz_ig
 
     if not target_id:
-        # 3) Fallback: Discover via linked Facebook Pages (/me/accounts)
+        # 4) Fallback: Discover via linked Facebook Pages (/me/accounts)
         resp = requests.get(
             _graph_url("me/accounts"),
             params={
