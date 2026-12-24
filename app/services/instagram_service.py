@@ -53,7 +53,7 @@ def build_meta_oauth_url(redirect_uri: str, state: str) -> str:
         params: Dict[str, str] = {
             "client_id": app_id,
             "config_id": config_id,
-            "display": "popup",
+            "display": "page",
             "override_default_response_type": "true",
             "redirect_uri": redirect_uri,
             "response_type": "code",

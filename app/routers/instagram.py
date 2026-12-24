@@ -8,7 +8,7 @@ from threading import Lock
 from typing import Dict, Optional, Tuple
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, UploadFile, status
-from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse
+from fastapi.responses import FileResponse, HTMLResponse
 from urllib.parse import urlencode
 from sqlalchemy.orm import Session
 
@@ -51,12 +51,6 @@ def _sanitize_return_url(return_url: Optional[str]) -> Optional[str]:
     return None
 
 
-def _build_app_redirect(return_url: str, params: Dict[str, str]) -> RedirectResponse:
-    sep = "&" if "?" in return_url else "?"
-    target = f"{return_url}{sep}{urlencode(params)}"
-    return RedirectResponse(url=target, status_code=302)
-
-
 def _is_oauth_configured() -> bool:
     return bool(settings.META_APP_ID.strip() and settings.META_APP_SECRET.strip())
 
@@ -72,11 +66,27 @@ def _resolve_oauth_redirect_uri(request: Request) -> str:
     return f"{base}{settings.API_V1_PREFIX}/instagram/oauth/callback"
 
 
-def _render_oauth_result_html(success: bool, title: str, subtitle: str) -> str:
+def _render_oauth_result_html(
+    success: bool,
+    title: str,
+    subtitle: str,
+    app_return_url: Optional[str] = None,
+) -> str:
     accent = "#10B981" if success else "#F43F5E"
     badge = "CONNECTED" if success else "ACTION NEEDED"
     safe_title = html.escape(title)
     safe_sub = html.escape(subtitle)
+    safe_return = html.escape(app_return_url, quote=True) if app_return_url else ""
+    auto_redirect_script = (
+        f'<script>setTimeout(function(){{window.location.href="{safe_return}";}}, 250);</script>'
+        if app_return_url
+        else ""
+    )
+    return_btn_html = (
+        f'<a class="btn" href="{safe_return}">Return to AdCraft AI Studio</a>'
+        if app_return_url
+        else '<div class="hint">Switch back to the <strong>AdCraft AI</strong> mobile app — your Instagram status updates automatically!</div>'
+    )
     return f"""<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -101,6 +111,12 @@ def _render_oauth_result_html(success: bool, title: str, subtitle: str) -> str:
     }}
     h1 {{ font-size: 21px; margin: 0 0 10px; }}
     p {{ font-size: 14px; line-height: 1.55; color: #CBD5E1; margin: 0 0 22px; }}
+    .btn {{
+      display: block; width: 100%; box-sizing: border-box; text-decoration: none;
+      background: linear-gradient(90deg, #F58529, #DD2A7B, #8134AF);
+      color: #FFFFFF; font-weight: 700; font-size: 15px;
+      padding: 14px 18px; border-radius: 14px;
+    }}
     .hint {{
       font-size: 12px; color: #94A3B8; background: rgba(255,255,255,0.05);
       border-radius: 12px; padding: 12px;
@@ -112,10 +128,29 @@ def _render_oauth_result_html(success: bool, title: str, subtitle: str) -> str:
     <div class="pill">{badge}</div>
     <h1>{safe_title}</h1>
     <p>{safe_sub}</p>
-    <div class="hint">Switch back to the <strong>AdCraft AI</strong> mobile app — your Instagram status updates automatically!</div>
+    {return_btn_html}
   </div>
+  {auto_redirect_script}
 </body>
 </html>"""
+
+
+def _build_app_return_html(
+    return_url: Optional[str],
+    success: bool,
+    title: str,
+    subtitle: str,
+    params: Dict[str, str],
+    status_code: int = 200,
+) -> HTMLResponse:
+    target = None
+    if return_url:
+        sep = "&" if "?" in return_url else "?"
+        target = f"{return_url}{sep}{urlencode(params)}"
+    return HTMLResponse(
+        content=_render_oauth_result_html(success, title, subtitle, app_return_url=target),
+        status_code=status_code,
+    )
 
 
 def _resolve_credentials(user_id: int, db: Session) -> Tuple[Optional[str], Optional[str], Optional[InstagramConnection], str]:
@@ -232,19 +267,23 @@ def instagram_oauth_callback(
 
     if error:
         err_msg = error_description or error
-        if return_url:
-            return _build_app_redirect(return_url, {"status": "error", "message": err_msg})
-        return HTMLResponse(
-            content=_render_oauth_result_html(False, "Instagram Login Cancelled", err_msg),
+        return _build_app_return_html(
+            return_url,
+            False,
+            "Instagram Login Cancelled",
+            err_msg,
+            {"status": "error", "message": err_msg},
             status_code=200,
         )
 
     if not code or not state:
         err_msg = "Meta did not return an authorization code. Please try connecting again from the app."
-        if return_url:
-            return _build_app_redirect(return_url, {"status": "error", "message": err_msg})
-        return HTMLResponse(
-            content=_render_oauth_result_html(False, "Missing Authorization Code", err_msg),
+        return _build_app_return_html(
+            return_url,
+            False,
+            "Missing Authorization Code",
+            err_msg,
+            {"status": "error", "message": err_msg},
             status_code=400,
         )
 
@@ -261,10 +300,12 @@ def instagram_oauth_callback(
     user_id, redirect_uri, return_url, created_ts = entry
     if time.monotonic() - created_ts > _OAUTH_STATE_TTL:
         err_msg = "Login session expired. Please tap Connect Instagram again."
-        if return_url:
-            return _build_app_redirect(return_url, {"status": "error", "message": err_msg})
-        return HTMLResponse(
-            content=_render_oauth_result_html(False, "Login Session Expired", err_msg),
+        return _build_app_return_html(
+            return_url,
+            False,
+            "Login Session Expired",
+            err_msg,
+            {"status": "error", "message": err_msg},
             status_code=400,
         )
 
@@ -273,10 +314,12 @@ def instagram_oauth_callback(
         info = verify_instagram_credentials(access_token=access_token)
     except Exception as exc:
         logger.exception("Instagram OAuth callback failed for user %s", user_id)
-        if return_url:
-            return _build_app_redirect(return_url, {"status": "error", "message": str(exc)})
-        return HTMLResponse(
-            content=_render_oauth_result_html(False, "Could Not Connect Instagram", str(exc)),
+        return _build_app_return_html(
+            return_url,
+            False,
+            "Could Not Connect Instagram",
+            str(exc),
+            {"status": "error", "message": str(exc)},
             status_code=400,
         )
 
@@ -305,21 +348,16 @@ def instagram_oauth_callback(
     db.commit()
 
     handle = f"@{info['username']}" if info.get("username") else info["ig_user_id"]
-    if return_url:
-        return _build_app_redirect(
-            return_url,
-            {
-                "status": "success",
-                "username": info.get("username") or "",
-                "ig_user_id": info["ig_user_id"],
-            },
-        )
-    return HTMLResponse(
-        content=_render_oauth_result_html(
-            True,
-            f"Connected {handle}!",
-            "Your Instagram Business account is now linked to AdCraft AI Studio. You can publish AI Reels & Banners in 1 tap.",
-        ),
+    return _build_app_return_html(
+        return_url,
+        True,
+        f"Connected {handle}!",
+        "Your Instagram Business account is now linked to AdCraft AI Studio. You can publish AI Reels & Banners in 1 tap.",
+        {
+            "status": "success",
+            "username": info.get("username") or "",
+            "ig_user_id": info["ig_user_id"],
+        },
         status_code=200,
     )
 
