@@ -10,7 +10,7 @@ from typing import Dict, Optional, Tuple
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, UploadFile, status
 from fastapi.responses import FileResponse, HTMLResponse
-from urllib.parse import urlencode, urlparse
+from urllib.parse import urlencode
 from sqlalchemy.orm import Session
 
 from app.config import get_settings
@@ -67,25 +67,6 @@ def _resolve_oauth_redirect_uri(request: Request) -> str:
     return f"{base}{settings.API_V1_PREFIX}/instagram/oauth/callback"
 
 
-def _build_android_intent_url(raw_return_url: str) -> Optional[str]:
-    """
-    Converts an app deep link (`exp://...` or `adcraftai://...`) into an Android
-    Chrome/Brave Custom Tab `intent://` URI so Android immediately closes the
-    in-app auth tab and hands control back to Expo Go (`host.exp.exponent`) or
-    the standalone APK (`com.promoai.studio`).
-    """
-    parsed = urlparse(raw_return_url)
-    scheme = (parsed.scheme or "").lower()
-    if scheme in ("exp", "exps"):
-        pkg = "host.exp.exponent"
-    elif scheme in ("adcraftai", "promoai"):
-        pkg = "com.promoai.studio"
-    else:
-        return None
-    rest = raw_return_url[len(scheme) + 3 :]  # strip "<scheme>://"
-    return f"intent://{rest}#Intent;scheme={scheme};package={pkg};end"
-
-
 def _render_oauth_result_html(
     success: bool,
     title: str,
@@ -96,29 +77,26 @@ def _render_oauth_result_html(
     badge = "CONNECTED" if success else "ACTION NEEDED"
     safe_title = html.escape(title)
     safe_sub = html.escape(subtitle)
-    intent_url = _build_android_intent_url(app_return_url) if app_return_url else None
     safe_return = html.escape(app_return_url, quote=True) if app_return_url else ""
-    safe_intent = html.escape(intent_url, quote=True) if intent_url else ""
     js_return = json.dumps(app_return_url or "").replace("</", "<\\/")
-    js_intent = json.dumps(intent_url or "").replace("</", "<\\/")
 
     if app_return_url:
         auto_redirect_script = f"""<script>
   (function() {{
-    var isAndroid = /Android/i.test(navigator.userAgent || "");
-    var intentUrl = {js_intent};
     var returnUrl = {js_return};
-    var target = (isAndroid && intentUrl) ? intentUrl : returnUrl;
-    var btn = document.getElementById("return-app-btn");
-    if (btn && target) btn.setAttribute("href", target);
+    if (returnUrl) {{
+      setTimeout(function() {{
+        window.location.href = returnUrl;
+      }}, 80);
+    }}
     setTimeout(function() {{
-      if (target) window.location.replace(target);
-    }}, 120);
+      try {{ window.close(); }} catch (e) {{}}
+    }}, 900);
   }})();
 </script>"""
         return_btn_html = (
-            f'<a id="return-app-btn" class="btn" href="{safe_intent or safe_return}">Return to AdCraft AI Studio</a>'
-            '<div class="hint" style="margin-top:12px;">Returning to app automatically... If this tab stays open, tap the button above or tap <strong>&times;</strong> at top-left.</div>'
+            f'<a id="return-app-btn" class="btn" href="{safe_return}">Return to AdCraft AI Studio</a>'
+            '<div class="hint" style="margin-top:12px;">Closing automatically... If still open, tap <strong>&times;</strong> at top-left — your Instagram is connected!</div>'
         )
     else:
         auto_redirect_script = ""
