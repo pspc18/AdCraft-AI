@@ -96,7 +96,7 @@ def _extract_spoken_script_from_instructions(custom_instructions: str) -> str:
 
 _HEX_PATTERN = re.compile(r"#[0-9a-fA-F]{3,8}\b")
 _META_WORDS_PATTERN = re.compile(
-    r"\b(?:design\s+a|create\s+a|make\s+a|generate\s+a|build\s+a)\s+(?:high[- ]impact\s+|luxury\s+|modern\s+|bold\s+|clean\s+|sleek\s+)?(?:promotional\s+|marketing\s+)?(?:poster|banner|ad|flyer)\b",
+    r"\b(?:design|create|make|generate|build)\s+(?:a|an)\s+[^.!?\n,:]{0,50}?\b(?:poster|banner|flyer|ad)\b(?:\s+for\b)?",
     re.IGNORECASE,
 )
 
@@ -240,7 +240,7 @@ def _build_banner_prompt_local(
         f"{footer_directive}"
         f"{f'Visual mood & composition notes (DO NOT print these instructions as text): {clean_extra}. ' if clean_extra else ''}"
         f"Language vibe: {req.language}. "
-        "STRICT NEGATIVE RULES: NEVER print any hex color codes (such as #10B981 or #8B5CF6), NEVER print meta words like 'poster', 'banner', 'design a', or prompt instructions on the image, NEVER duplicate any phone number or contact text, no watermarks, no cluttered stickers, museum-grade commercial finish."
+        "STRICT NEGATIVE RULES: NEVER print any hexadecimal color codes or hash codes, NEVER print meta words like 'poster', 'banner', 'design a', or prompt instructions on the image, NEVER duplicate any phone number or contact text, no watermarks, no cluttered stickers, museum-grade commercial finish."
     )
 
 
@@ -605,7 +605,7 @@ def build_banner_prompt(
             f'{f"4) Clean supporting subheadline reading \"{subheadline}\". " if subheadline else ""}'
             f'5) High-contrast rounded CTA button reading "{cta_button}". '
             f"{footer_clause}"
-            "STRICT QUALITY CONSTRAINTS: Zero hex color codes (#...), zero CSS/label artifacts, zero repeated phone numbers, "
+            "STRICT QUALITY CONSTRAINTS: Zero hexadecimal color codes or hash codes, zero CSS/label artifacts, zero repeated phone numbers, "
             "zero prompt/meta words like 'poster' or 'design', zero gibberish letters, zero watermarks, "
             "Apple/Vogue/Stripe agency-grade luxury finish in crisp 4K."
         )
