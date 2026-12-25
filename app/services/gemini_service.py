@@ -94,38 +94,153 @@ def _extract_spoken_script_from_instructions(custom_instructions: str) -> str:
     return m.group(1).strip() if m else ""
 
 
+_HEX_PATTERN = re.compile(r"#[0-9a-fA-F]{3,8}\b")
+_META_WORDS_PATTERN = re.compile(
+    r"\b(?:design\s+a|create\s+a|make\s+a|generate\s+a|build\s+a)\s+(?:high[- ]impact\s+|luxury\s+|modern\s+|bold\s+|clean\s+|sleek\s+)?(?:promotional\s+|marketing\s+)?(?:poster|banner|ad|flyer)\b",
+    re.IGNORECASE,
+)
+
+
+def _hex_to_color_name(hex_color: str, fallback: str = "royal violet") -> str:
+    """
+    Translates a hex string like `#10B981` into a rich descriptive art-direction
+    color name so image models NEVER literally print `#HEX` codes on posters.
+    """
+    raw = (hex_color or "").strip().lstrip("#")
+    if len(raw) == 3:
+        raw = "".join(c * 2 for c in raw)
+    if len(raw) != 6:
+        return fallback
+    try:
+        r = int(raw[0:2], 16) / 255.0
+        g = int(raw[2:4], 16) / 255.0
+        b = int(raw[4:6], 16) / 255.0
+    except ValueError:
+        return fallback
+
+    mx, mn = max(r, g, b), min(r, g, b)
+    light = (mx + mn) / 2.0
+    diff = mx - mn
+    sat = 0.0 if diff == 0 else diff / (2.0 - mx - mn if light > 0.5 else mx + mn)
+
+    if sat < 0.12:
+        if light < 0.18:
+            return "obsidian midnight black"
+        if light < 0.45:
+            return "charcoal slate"
+        if light < 0.82:
+            return "pearl silver"
+        return "pure alabaster white"
+
+    if mx == r:
+        hue = ((g - b) / diff) % 6.0
+    elif mx == g:
+        hue = (b - r) / diff + 2.0
+    else:
+        hue = (r - g) / diff + 4.0
+    deg = (hue * 60.0) % 360.0
+
+    tone_prefix = "deep " if light < 0.36 else ("luminous " if light > 0.65 else "rich ")
+    if deg < 15 or deg >= 345:
+        base = "crimson ruby"
+    elif deg < 38:
+        base = "sunset terracotta"
+    elif deg < 58:
+        base = "champagne gold"
+    elif deg < 85:
+        base = "warm olive gold"
+    elif deg < 152:
+        base = "emerald green"
+    elif deg < 185:
+        base = "ocean teal"
+    elif deg < 215:
+        base = "electric cyan"
+    elif deg < 250:
+        base = "sapphire cobalt"
+    elif deg < 290:
+        base = "royal violet"
+    elif deg < 325:
+        base = "orchid magenta"
+    else:
+        base = "rose velvet"
+    return f"{tone_prefix}{base}"
+
+
+def _strip_hex_and_meta(text: str) -> str:
+    cleaned = _HEX_PATTERN.sub("", text or "")
+    cleaned = re.sub(r"brand\s+palette\s*:[^|\n.]*", "", cleaned, flags=re.IGNORECASE)
+    cleaned = _META_WORDS_PATTERN.sub("", cleaned)
+    cleaned = re.sub(r"\s{2,}", " ", cleaned).strip(" |,-.:")
+    return cleaned
+
+
+def _build_single_footer_cta(profile: Optional[BusinessProfile]) -> str:
+    """
+    Builds a clean, deduplicated single-line footer so phone numbers or handles
+    are NEVER repeated twice at the bottom of a poster.
+    """
+    if not profile:
+        return ""
+    contact = (profile.whatsapp_number or "").strip()
+    handle = (profile.instagram_or_website or "").strip()
+    address = (profile.store_address or "").strip()
+
+    contact_digits = re.sub(r"\D", "", contact)[-10:] if contact else ""
+    parts: List[str] = []
+
+    if contact:
+        parts.append(contact)
+
+    if handle:
+        handle_digits = re.sub(r"\D", "", handle)[-10:]
+        if not (contact_digits and handle_digits and contact_digits == handle_digits):
+            parts.append(handle)
+
+    if len(parts) < 2 and address:
+        addr_digits = re.sub(r"\D", "", address)[-10:]
+        if not (contact_digits and addr_digits and contact_digits == addr_digits):
+            parts.append(address)
+
+    return "  |  ".join(parts[:2])
+
+
 def _build_banner_prompt_local(
     profile: Optional[BusinessProfile],
     req: BannerGenerateRequest,
 ) -> str:
     """
-    Zero-API-cost agency-grade commercial banner prompt synthesizer.
-    Eliminates an extra Gemini text call on every Banner/Poster generation.
+    Zero-hex, deduplicated luxury commercial poster prompt fallback.
     """
-    brand = profile.business_name if profile else "Local Brand"
-    industry = profile.industry_category if profile else "Retail & Lifestyle"
-    primary = profile.primary_color if profile else "#8B5CF6"
-    secondary = profile.secondary_color if profile else "#22D3EE"
-    tone = profile.brand_tone if profile else "Energetic"
-    audience = profile.target_audience if profile else "Modern Shoppers"
-    address = profile.store_address if profile and profile.store_address else ""
-    contact = profile.whatsapp_number if profile and profile.whatsapp_number else ""
-    handle = profile.instagram_or_website if profile and profile.instagram_or_website else ""
+    brand = profile.business_name if profile else "Your Brand"
+    industry = profile.industry_category if profile else "Modern Business"
+    primary_name = _hex_to_color_name(profile.primary_color if profile else "#8B5CF6", "royal violet")
+    secondary_name = _hex_to_color_name(profile.secondary_color if profile else "#22D3EE", "luminous cyan")
+    tone = profile.brand_tone if profile else "Luxury Modern"
+    audience = profile.target_audience if profile else "Modern Customers"
+    footer_line = _build_single_footer_cta(profile)
 
-    cta_parts = [p for p in [address, contact, handle] if p]
-    cta_line = " • ".join(cta_parts[:2]) if cta_parts else "Visit Store or Order Today"
+    clean_title = _strip_hex_and_meta(req.campaign_title) or brand
+    clean_offer = _strip_hex_and_meta(req.offer_text)
+    clean_extra = _strip_hex_and_meta(req.custom_instructions)
+
+    footer_directive = (
+        f'At the very bottom margin, place ONE subtle single-line contact footer reading "{footer_line}" (display it STRICTLY ONCE — never repeat the phone number). '
+        if footer_line
+        else ""
+    )
 
     return (
-        f"Photorealistic, high-converting {req.aspect_ratio} commercial marketing poster for {brand} "
-        f"({industry}), tailored for {audience} with a {tone.lower()} aesthetic. "
-        f"Rich studio photography showcasing authentic {industry} visuals in dramatic lighting with "
-        f"brand color accents {primary} and {secondary}. "
-        f'Display crisp, clean, zero-typo modern typography featuring: top brand header "{brand}", '
-        f'bold headline "{req.campaign_title}", standout promotional offer badge "{req.offer_text}", '
-        f'and a sleek bottom CTA bar reading "{cta_line}". '
+        f"Ultra-luxury editorial commercial advertising visual ({req.aspect_ratio}) for {brand} "
+        f"in the {industry} sector, crafted for {audience} with an Apple/Vogue-caliber {tone.lower()} aesthetic. "
+        f"Photorealistic hero scene with dramatic volumetric studio lighting, refined depth of field, "
+        f"and harmonious color palette of {primary_name} paired with {secondary_name} accents and generous negative space. "
+        f'Render ONLY the following crisp, minimal, zero-typo typography on the design: '
+        f'small refined top brand mark "{brand}", bold centerpiece headline "{clean_title}", '
+        f'{f"clean offer highlight badge reading \"{clean_offer}\", " if clean_offer and clean_offer.lower() != clean_title.lower() else ""}'
+        f"{footer_directive}"
+        f"{f'Visual mood & composition notes (DO NOT print these instructions as text): {clean_extra}. ' if clean_extra else ''}"
         f"Language vibe: {req.language}. "
-        f"{f'Additional creative direction: {req.custom_instructions}. ' if req.custom_instructions else ''}"
-        "Ultra-sharp 4K advertising layout, balanced margins, no watermarks, no garbled text."
+        "STRICT NEGATIVE RULES: NEVER print any hex color codes (such as #10B981 or #8B5CF6), NEVER print meta words like 'poster', 'banner', 'design a', or prompt instructions on the image, NEVER duplicate any phone number or contact text, no watermarks, no cluttered stickers, museum-grade commercial finish."
     )
 
 
@@ -139,8 +254,8 @@ def _build_video_prompt_and_script_local(
     """
     brand = profile.business_name if profile else "our store"
     industry = profile.industry_category if profile else "modern retail store"
-    primary = profile.primary_color if profile else "#8B5CF6"
-    secondary = profile.secondary_color if profile else "#22D3EE"
+    primary_name = _hex_to_color_name(profile.primary_color if profile else "#8B5CF6", "royal violet")
+    secondary_name = _hex_to_color_name(profile.secondary_color if profile else "#22D3EE", "luminous cyan")
     tone = profile.brand_tone if profile else "Energetic"
     audience = profile.target_audience if profile else "young shoppers"
 
@@ -157,7 +272,7 @@ def _build_video_prompt_and_script_local(
     visual_prompt = (
         f"Cinematic {req.aspect_ratio} commercial advertisement video ({req.duration_seconds} seconds) "
         f"for {brand}, a premium {industry} business, styled with a {tone.lower()} tone and brand colors "
-        f"{primary} and {secondary}. Smooth opening camera glide into a real, vibrant {industry} interior "
+        f"{primary_name} and {secondary_name}. Smooth opening camera glide into a real, vibrant {industry} interior "
         f"with warm studio lighting and happy {audience} in the background. "
         f"A natural, charismatic smiling presenter looks directly into the camera with authentic hand gestures "
         f'and enthusiastically speaks: "{spoken_script}". '
@@ -327,26 +442,33 @@ def generate_daily_poster_ideas(
 
     client = _get_genai_client()
     system_instruction = (
-        "You are a world-class performance creative director for Instagram & WhatsApp marketing posters. "
-        "Generate exactly 3 fresh, distinct, high-converting promotional poster ideas for TODAY'S date "
-        "tailored specifically to the user's business.\n"
-        "Make each of the 3 ideas clearly different in angle (e.g., 1: Offer/Sale, 2: Product/Benefit Spotlight, "
-        "3: Trust/Engagement/Seasonal Hook).\n"
+        "You are a Chief Brand Strategist and Competitive Market Intelligence Director specializing in "
+        "luxury & high-converting digital advertising for Indian and global businesses.\n"
+        "BEFORE creating ideas, deeply analyze:\n"
+        "1. The user's exact Brand Identity (name, industry niche, tagline, audience, location, language vibe).\n"
+        "2. What top competitors in this exact industry are currently promoting in the market (their typical "
+        "discounts, bundles, free trials, guarantees, seasonal hooks, and visual trends).\n"
+        "3. What sharper, more premium, higher-converting counter-offer will make this brand stand out as the luxury category leader.\n\n"
+        "Generate exactly 3 distinct, market-winning promotional poster concepts for TODAY'S date:\n"
+        "- Idea 1: Competitor-beating irresistible Offer / Pricing / Deal hook\n"
+        "- Idea 2: Signature Product / Flagship Benefit luxury spotlight\n"
+        "- Idea 3: Authority / Social-Proof / Urgent Conversion hook tailored to today's market\n\n"
         'Return a JSON object with a single key "ideas": an array of 3 objects, each with:\n'
-        '- "badge": Short uppercase 1-2 word tag (e.g., "FLASH SALE", "NEW DROP", "PRO TIP", "WEEKEND")\n'
-        '- "title": Catchy concise poster idea title (3-5 words)\n'
-        '- "summary": Crisp 1-line preview description (6-12 words)\n'
-        '- "prompt": Complete, vivid, ready-to-generate AI poster instruction (20-40 words) mentioning '
-        "the business name, offer/hook, visual style, lighting, and call-to-action."
+        '- "badge": Short uppercase 1-2 word strategic tag (e.g., "MARKET EDGE", "LUXURY HERO", "HIGH ROI", "VIP OFFER")\n'
+        '- "title": Clean catchy campaign headline (3-5 words — NEVER include the words "poster" or "banner")\n'
+        '- "summary": Crisp 1-line strategic angle explaining the offer/hook (7-13 words)\n'
+        '- "prompt": A rich, clean creative brief (22-42 words) specifying the EXACT headline hook, winning offer, '
+        "luxury visual scene/lighting, and single CTA. NEVER start with 'Design a poster' or 'Create a banner', "
+        "NEVER include hex color codes (#...), and NEVER include phone numbers."
     )
     user_prompt = (
         f"Today's Date: {date_key}\n"
         f"Business Name: {req.business_name or 'Local Business'}\n"
-        f"Industry: {req.industry_category or 'General Business'}\n"
-        f"Tagline / Core Pitch: {req.tagline or 'N/A'}\n"
-        f"Target Audience: {req.target_audience or 'General Customers'}\n"
-        f"City / Location: {req.store_address or 'India'}\n"
-        f"Preferred Ad Language Vibe: {req.language or 'English'}\n"
+        f"Industry Niche: {req.industry_category or 'General Business'}\n"
+        f"Tagline / Core Positioning: {req.tagline or 'N/A'}\n"
+        f"Target Audience: {req.target_audience or 'Modern Customers'}\n"
+        f"Market / City: {req.store_address or 'India'}\n"
+        f"Preferred Language Vibe: {req.language or 'English'}\n"
     )
 
     response = client.models.generate_content(
@@ -363,13 +485,15 @@ def generate_daily_poster_ideas(
     items: List[DailyPosterIdeaItem] = []
     for idx, row in enumerate(parsed.get("ideas", [])[:3]):
         if isinstance(row, dict) and row.get("title") and row.get("prompt"):
+            clean_prompt = _strip_hex_and_meta(str(row["prompt"]).strip())
+            clean_title = _strip_hex_and_meta(str(row["title"]).strip())
             items.append(
                 DailyPosterIdeaItem(
                     id=f"ai_{date_key}_{idx}",
                     badge=str(row.get("badge") or "AI IDEA").strip().upper()[:18],
-                    title=str(row["title"]).strip()[:64],
-                    summary=str(row.get("summary") or row["title"]).strip()[:110],
-                    prompt=str(row["prompt"]).strip()[:420],
+                    title=(clean_title or str(row["title"]).strip())[:64],
+                    summary=str(row.get("summary") or clean_title).strip()[:115],
+                    prompt=(clean_prompt or str(row["prompt"]).strip())[:420],
                 )
             )
 
@@ -389,46 +513,106 @@ def build_banner_prompt(
     req: BannerGenerateRequest,
 ) -> str:
     """
-    Synthesizes the business profile and campaign details into a commercial poster prompt.
-    Uses zero-cost local synthesis by default (USE_LLM_PROMPT_EXPANSION=false) to minimize
-    Google AI Studio usage; set USE_LLM_PROMPT_EXPANSION=true to call Gemini text LLM first.
+    Runs a fast Luxury Creative Director pass via `gemini-3.5-flash-lite` to:
+      1. Understand the brand + competitor positioning + user's freeform prompt.
+      2. Separate clean print-ready ON-IMAGE copy (short headline, subheadline,
+         offer badge, CTA, single deduplicated contact footer) from visual art direction.
+      3. Translate brand hex colors into natural color names so NO `#HEX` code,
+         NO meta-instruction words ('poster', 'design a...'), and NO duplicate phone
+         numbers ever appear on the final luxury poster.
+    Falls back seamlessly to `_build_banner_prompt_local` if text LLM is unavailable.
     """
-    if not settings.USE_LLM_PROMPT_EXPANSION:
+    brand = profile.business_name if profile else "Your Brand"
+    industry = profile.industry_category if profile else "Modern Business"
+    primary_name = _hex_to_color_name(profile.primary_color if profile else "#8B5CF6", "royal violet")
+    secondary_name = _hex_to_color_name(profile.secondary_color if profile else "#22D3EE", "luminous cyan")
+    tone = profile.brand_tone if profile else "Luxury Modern"
+    audience = profile.target_audience if profile else "Modern Customers"
+    tagline = profile.tagline if profile and profile.tagline else ""
+    footer_line = _build_single_footer_cta(profile)
+
+    raw_brief = _strip_hex_and_meta(req.custom_instructions)
+    raw_title = _strip_hex_and_meta(req.campaign_title)
+    raw_offer = _strip_hex_and_meta(req.offer_text)
+
+    try:
+        client = _get_genai_client()
+        system_instruction = (
+            "You are an award-winning Luxury Brand Art Director (Apple, Stripe, Vogue, Nike agency level). "
+            "Your job is to read the business profile and the user's raw request, deeply understand the brand "
+            "and competitive market positioning, and output a STRICT JSON blueprint for an ultra-premium, "
+            "agency-grade commercial advertising visual.\n\n"
+            "CRITICAL ANTI-ARTIFACT RULES (MUST OBEY 100%):\n"
+            "1. NEVER put meta/instruction words in ANY text field (NO 'poster', 'banner', 'design a', 'create a', 'high impact', 'SaaS pricing offer poster', 'ad layout').\n"
+            "2. NEVER include any hex color codes (like #10B981 or #8B5CF6) anywhere in ANY field.\n"
+            "3. Keep on-image text ultra-clean, short, punchy, and luxury-minimal (fewer words = cleaner AI typography).\n"
+            "4. NEVER include phone numbers or websites inside headline, subheadline, offer_badge, or cta_button (contact goes ONLY in the single footer).\n\n"
+            "Return JSON with EXACT keys:\n"
+            '- "headline": Ultra-punchy 2-5 word hero headline in the requested language vibe (e.g., "SAVE 40% ON ANNUAL PLANS" or "GRAND FESTIVE EDIT")\n'
+            '- "subheadline": Crisp 5-10 word benefit/value line\n'
+            '- "offer_badge": Short 2-4 word pill text (e.g., "LIMITED OFFER" or "FLAT 50% OFF")\n'
+            '- "cta_button": Crisp 2-3 word action button text (e.g., "BOOK FREE DEMO", "SHOP NOW", "ORDER TODAY")\n'
+            '- "art_direction": Vivid 45-75 word photorealistic luxury commercial art-direction scene description '
+            "(subject, luxury materials, dramatic volumetric studio lighting, composition with generous negative space "
+            "for typography, editorial photography quality — ZERO hex codes and ZERO text strings inside this field)."
+        )
+        user_prompt = (
+            f"Brand Name: {brand}\n"
+            f"Industry: {industry}\n"
+            f"Tagline: {tagline or 'N/A'}\n"
+            f"Brand Tone: {tone}\n"
+            f"Target Audience: {audience}\n"
+            f"Brand Color Mood: {primary_name} and {secondary_name}\n"
+            f"Aspect Ratio: {req.aspect_ratio}\n"
+            f"Target Language Vibe: {req.language}\n"
+            f"User Request / Prompt: {raw_brief or f'{raw_title} - {raw_offer}'}\n"
+            f"Campaign Hint: {raw_title}\n"
+            f"Offer Hint: {raw_offer}\n"
+        )
+
+        resp = client.models.generate_content(
+            model=settings.GEMINI_TEXT_MODEL,
+            contents=user_prompt,
+            config=types.GenerateContentConfig(
+                system_instruction=system_instruction,
+                response_mime_type="application/json",
+                temperature=0.65,
+            ),
+        )
+        spec = json.loads((resp.text or "").strip())
+        headline = _strip_hex_and_meta(str(spec.get("headline") or raw_title or brand))[:54]
+        subheadline = _strip_hex_and_meta(str(spec.get("subheadline") or raw_offer))[:85]
+        offer_badge = _strip_hex_and_meta(str(spec.get("offer_badge") or ""))[:32]
+        cta_button = _strip_hex_and_meta(str(spec.get("cta_button") or "GET STARTED"))[:28]
+        art_dir = _strip_hex_and_meta(str(spec.get("art_direction") or ""))
+
+        footer_clause = (
+            f'6) Single minimal bottom footer strip at the very bottom edge reading "{footer_line}" '
+            "(render this contact line STRICTLY ONCE in small clean typography — NEVER repeat the mobile number or website anywhere else). "
+            if footer_line
+            else ""
+        )
+
+        final_prompt = (
+            f"Ultra-premium luxury commercial advertising creative ({req.aspect_ratio}) for {brand} ({industry}). "
+            f"ART DIRECTION & VISUAL SCENE: {art_dir} "
+            f"Color harmony exclusively using {primary_name} and {secondary_name} with refined metallic highlights, "
+            f"editorial depth of field, dramatic rim lighting, and clean negative space for razor-sharp typography. "
+            f"EXACT ON-IMAGE TYPOGRAPHY (render ONLY these crisp elements with perfect spelling, clean hierarchy, and generous margins): "
+            f'1) Refined minimalist top brand header reading "{brand}". '
+            f'{f"2) Sleek pill badge reading \"{offer_badge}\". " if offer_badge else ""}'
+            f'3) Bold luxury centerpiece headline reading "{headline}". '
+            f'{f"4) Clean supporting subheadline reading \"{subheadline}\". " if subheadline else ""}'
+            f'5) High-contrast rounded CTA button reading "{cta_button}". '
+            f"{footer_clause}"
+            "STRICT QUALITY CONSTRAINTS: Zero hex color codes (#...), zero CSS/label artifacts, zero repeated phone numbers, "
+            "zero prompt/meta words like 'poster' or 'design', zero gibberish letters, zero watermarks, "
+            "Apple/Vogue/Stripe agency-grade luxury finish in crisp 4K."
+        )
+        return _HEX_PATTERN.sub("", final_prompt)
+    except Exception as exc:
+        logger.warning("Creative director LLM pass skipped (%s); using clean local luxury prompt.", exc)
         return _build_banner_prompt_local(profile, req)
-
-    client = _get_genai_client()
-    biz_ctx = _format_business_context(profile)
-
-    system_instruction = (
-        "You are an expert Indian commercial art director creating marketing poster prompts for Ideogram v3 / Imagen. "
-        "Write a single, vivid, photorealistic commercial poster prompt in English (under 170 words). "
-        "Explicitly include the exact text that must appear on the poster in quotation marks: "
-        "the Brand Name, the Campaign Title, and the Offer/Discount text, plus a clean bottom CTA bar. "
-        "Specify studio commercial photography, brand color palette, bold modern typography hierarchy, "
-        "and vibrant Indian retail aesthetics. Return ONLY the final prompt text."
-    )
-
-    user_prompt = (
-        f"Business Profile:\n{biz_ctx}\n"
-        f"Campaign Title: {req.campaign_title}\n"
-        f"Offer/Discount: {req.offer_text}\n"
-        f"Target Ad Language Vibe: {req.language}\n"
-        f"Aspect Ratio: {req.aspect_ratio}\n"
-        f"Extra Instructions: {req.custom_instructions or 'None'}\n"
-    )
-
-    response = client.models.generate_content(
-        model=settings.GEMINI_TEXT_MODEL,
-        contents=user_prompt,
-        config=types.GenerateContentConfig(
-            system_instruction=system_instruction,
-            temperature=0.7,
-        ),
-    )
-    optimized = (response.text or "").strip()
-    if not optimized:
-        raise RuntimeError("Gemini returned an empty banner prompt.")
-    return optimized
 
 
 def generate_banner_bytes(
