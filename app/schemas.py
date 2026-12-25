@@ -117,6 +117,30 @@ class OfferSuggestionsResponse(BaseModel):
     cached: bool = False
 
 
+class DailyPosterIdeaItem(BaseModel):
+    id: str
+    badge: str = "AI IDEA"
+    title: str
+    summary: str
+    prompt: str
+
+
+class DailyPosterIdeasRequest(BaseModel):
+    date_key: str = Field(..., min_length=8, max_length=20)
+    business_name: str = Field(default="", max_length=150)
+    industry_category: str = Field(default="", max_length=80)
+    tagline: str = Field(default="", max_length=200)
+    target_audience: str = Field(default="", max_length=120)
+    language: str = Field(default="English", max_length=30)
+    store_address: str = Field(default="", max_length=200)
+
+
+class DailyPosterIdeasResponse(BaseModel):
+    date_key: str
+    ideas: List[DailyPosterIdeaItem]
+    cached: bool = False
+
+
 # --- AI Generation Schemas ---
 
 class BannerGenerateRequest(BaseModel):

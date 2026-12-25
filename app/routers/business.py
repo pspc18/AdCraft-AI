@@ -10,11 +10,16 @@ from app.models import BusinessProfile, User
 from app.schemas import (
     BusinessProfileIn,
     BusinessProfileOut,
+    DailyPosterIdeasRequest,
+    DailyPosterIdeasResponse,
     LogoUploadResponse,
     OfferSuggestionsRequest,
     OfferSuggestionsResponse,
 )
-from app.services.gemini_service import generate_offer_suggestions
+from app.services.gemini_service import (
+    generate_daily_poster_ideas,
+    generate_offer_suggestions,
+)
 from app.services.image_service import compress_and_save_logo
 
 router = APIRouter(prefix="/business", tags=["Business Profile"])
@@ -180,4 +185,33 @@ def ai_offer_suggestions(
         raise HTTPException(
             status_code=status.HTTP_502_BAD_GATEWAY,
             detail=f"Could not generate AI suggestions: {exc}",
+        ) from exc
+
+
+@router.post("/ai-daily-poster-ideas", response_model=DailyPosterIdeasResponse)
+def ai_daily_poster_ideas(
+    payload: DailyPosterIdeasRequest,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> DailyPosterIdeasResponse:
+    profile = (
+        db.query(BusinessProfile)
+        .filter(BusinessProfile.user_id == current_user.id)
+        .first()
+    )
+    enriched = DailyPosterIdeasRequest(
+        date_key=payload.date_key,
+        business_name=payload.business_name or (profile.business_name if profile else "My Brand"),
+        industry_category=payload.industry_category or (profile.industry_category if profile else "General Business"),
+        tagline=payload.tagline or (profile.tagline if profile else ""),
+        target_audience=payload.target_audience or (profile.target_audience if profile else "General Customers"),
+        language=payload.language or (profile.default_language if profile else "English"),
+        store_address=payload.store_address or (profile.store_address if profile else ""),
+    )
+    try:
+        return generate_daily_poster_ideas(current_user.id, enriched)
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=f"Could not generate daily AI poster ideas: {exc}",
         ) from exc

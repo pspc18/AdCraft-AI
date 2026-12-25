@@ -17,6 +17,9 @@ from app.schemas import (
     AdScriptGenerateRequest,
     AdScriptGenerateResponse,
     BannerGenerateRequest,
+    DailyPosterIdeaItem,
+    DailyPosterIdeasRequest,
+    DailyPosterIdeasResponse,
     OfferSuggestionItem,
     OfferSuggestionsRequest,
     OfferSuggestionsResponse,
@@ -30,6 +33,8 @@ settings = get_settings()
 # In-memory TTL cache to avoid repeated AI Studio calls for identical requests
 _SCRIPT_CACHE: Dict[str, Tuple[float, AdScriptGenerateResponse]] = {}
 _OFFER_SUGGEST_CACHE: Dict[str, Tuple[float, List[OfferSuggestionItem]]] = {}
+# Keyed by (user_id, date_key, business_name, industry) -> persists full calendar day
+_DAILY_POSTER_IDEAS_CACHE: Dict[str, List[DailyPosterIdeaItem]] = {}
 _CACHE_LOCK = Lock()
 
 
@@ -294,6 +299,89 @@ def generate_offer_suggestions(req: OfferSuggestionsRequest) -> OfferSuggestions
         _OFFER_SUGGEST_CACHE[cache_key] = (time.monotonic(), items)
 
     return OfferSuggestionsResponse(suggestions=items, cached=False)
+
+
+def generate_daily_poster_ideas(
+    user_id: int,
+    req: DailyPosterIdeasRequest,
+) -> DailyPosterIdeasResponse:
+    """
+    Uses lightweight `gemini-3.5-flash-lite` to generate 3 fresh, date-aware AI
+    poster ideas tailored to the user's business. Cached server-side per
+    (user_id, date_key, business_name, industry) so Gemini is called at most
+    ONCE per calendar day.
+    """
+    date_key = req.date_key.strip()[:20]
+    cache_key = _make_cache_key(
+        f"u{user_id}",
+        date_key,
+        req.business_name,
+        req.industry_category,
+        req.tagline,
+    )
+    with _CACHE_LOCK:
+        cached_items = _DAILY_POSTER_IDEAS_CACHE.get(cache_key)
+        if cached_items:
+            logger.info("Serving server-cached daily AI poster ideas for %s (0 Gemini calls)", date_key)
+            return DailyPosterIdeasResponse(date_key=date_key, ideas=cached_items, cached=True)
+
+    client = _get_genai_client()
+    system_instruction = (
+        "You are a world-class performance creative director for Instagram & WhatsApp marketing posters. "
+        "Generate exactly 3 fresh, distinct, high-converting promotional poster ideas for TODAY'S date "
+        "tailored specifically to the user's business.\n"
+        "Make each of the 3 ideas clearly different in angle (e.g., 1: Offer/Sale, 2: Product/Benefit Spotlight, "
+        "3: Trust/Engagement/Seasonal Hook).\n"
+        'Return a JSON object with a single key "ideas": an array of 3 objects, each with:\n'
+        '- "badge": Short uppercase 1-2 word tag (e.g., "FLASH SALE", "NEW DROP", "PRO TIP", "WEEKEND")\n'
+        '- "title": Catchy concise poster idea title (3-5 words)\n'
+        '- "summary": Crisp 1-line preview description (6-12 words)\n'
+        '- "prompt": Complete, vivid, ready-to-generate AI poster instruction (20-40 words) mentioning '
+        "the business name, offer/hook, visual style, lighting, and call-to-action."
+    )
+    user_prompt = (
+        f"Today's Date: {date_key}\n"
+        f"Business Name: {req.business_name or 'Local Business'}\n"
+        f"Industry: {req.industry_category or 'General Business'}\n"
+        f"Tagline / Core Pitch: {req.tagline or 'N/A'}\n"
+        f"Target Audience: {req.target_audience or 'General Customers'}\n"
+        f"City / Location: {req.store_address or 'India'}\n"
+        f"Preferred Ad Language Vibe: {req.language or 'English'}\n"
+    )
+
+    response = client.models.generate_content(
+        model=settings.GEMINI_TEXT_MODEL,
+        contents=user_prompt,
+        config=types.GenerateContentConfig(
+            system_instruction=system_instruction,
+            response_mime_type="application/json",
+            temperature=0.85,
+        ),
+    )
+    raw = (response.text or "").strip()
+    parsed = json.loads(raw)
+    items: List[DailyPosterIdeaItem] = []
+    for idx, row in enumerate(parsed.get("ideas", [])[:3]):
+        if isinstance(row, dict) and row.get("title") and row.get("prompt"):
+            items.append(
+                DailyPosterIdeaItem(
+                    id=f"ai_{date_key}_{idx}",
+                    badge=str(row.get("badge") or "AI IDEA").strip().upper()[:18],
+                    title=str(row["title"]).strip()[:64],
+                    summary=str(row.get("summary") or row["title"]).strip()[:110],
+                    prompt=str(row["prompt"]).strip()[:420],
+                )
+            )
+
+    if len(items) < 3:
+        raise RuntimeError("AI returned fewer than 3 daily poster ideas.")
+
+    with _CACHE_LOCK:
+        if len(_DAILY_POSTER_IDEAS_CACHE) > 400:
+            _DAILY_POSTER_IDEAS_CACHE.clear()
+        _DAILY_POSTER_IDEAS_CACHE[cache_key] = items
+
+    return DailyPosterIdeasResponse(date_key=date_key, ideas=items, cached=False)
 
 
 def build_banner_prompt(
