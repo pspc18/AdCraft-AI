@@ -47,47 +47,49 @@ LEGACY_SAMPLE_SPECS = {
 
 UNIVERSAL_SAMPLE_POSTERS: List[Dict[str, Any]] = [
     {
-        "id": "uni-poster-1",
-        "title": "Flash Sale Offer Poster",
-        "category": "All Businesses",
+        "id": "sample_poster_1",
+        "title": "Grand Season Sale Poster",
+        "category": "9:16 Story & Reel Poster",
         "type": "poster",
         "aspect_ratio": "9:16",
-        "thumbnail_url": "https://images.unsplash.com/photo-1558655146-9f40138edfeb?w=720&q=85",
-        "description": "High-contrast promotional story & feed poster for limited-time offers.",
-        "default_offer": "Flat 40% Off • Limited Weekend Offer",
+        "thumbnail_url": "/api/samples/sample_poster_1.png",
+        "description": "Luxury vertical promotional poster created with Google Gemini AI.",
+        "default_offer": "Flat 40% Off • Limited Weekend",
         "credits": 1,
     },
     {
-        "id": "uni-poster-2",
+        "id": "sample_poster_2",
         "title": "Product Launch Hero Banner",
-        "category": "All Businesses",
+        "category": "16:9 Website & Ad Banner",
         "type": "banner",
         "aspect_ratio": "16:9",
-        "thumbnail_url": "https://images.unsplash.com/photo-1542744173-8e7e53415bb0?w=720&q=85",
-        "description": "Widescreen commercial hero banner for website, Meta Ads & WhatsApp.",
-        "default_offer": "New Signature Launch — Book Today",
+        "thumbnail_url": "/api/samples/sample_poster_2.png",
+        "description": "Widescreen commercial hero banner for website, Meta Ads & YouTube.",
+        "default_offer": "Up to 30% Off Launch Offer",
         "credits": 1,
     },
     {
-        "id": "uni-poster-3",
-        "title": "Brand Spotlight Ad Card",
-        "category": "All Businesses",
+        "id": "sample_poster_3",
+        "title": "Signature Craft Ad Card",
+        "category": "1:1 Instagram & FB Post",
         "type": "poster",
         "aspect_ratio": "1:1",
-        "thumbnail_url": "https://images.unsplash.com/photo-1523275335684-37898b6baf30?w=720&q=85",
-        "description": "Clean studio spotlight card built for Instagram & Facebook feed ads.",
-        "default_offer": "Premium Quality • Direct WhatsApp Orders",
+        "thumbnail_url": "/api/samples/sample_poster_3.png",
+        "description": "Magazine-grade square social feed creative built for instant engagement.",
+        "default_offer": "Buy 1 Get 1 Free • Order Today",
         "credits": 1,
     },
 ]
+
+ALLOWED_POSTER_IDS = {p["id"] for p in UNIVERSAL_SAMPLE_POSTERS}
 
 
 @router.get("/catalog")
 def get_universal_samples_catalog() -> Dict[str, Any]:
     """
-    Returns the 3 permanent universal 30-second 9:16 sample video ads
+    Returns the 3 permanent Gemini-generated 30-second 9:16 sample video ads
     (UGC + Voiceover, Host + Product Cinematic, Pure Cinematic) and
-    3 sample posters/banners shown to every logged-in customer.
+    3 permanent Gemini-generated sample posters/banners shown to every customer.
     """
     reels = [
         {
@@ -111,10 +113,36 @@ def get_universal_samples_catalog() -> Dict[str, Any]:
     }
 
 
+@router.get("/{sample_id}.png")
+def get_sample_poster_image(sample_id: str) -> FileResponse:
+    """
+    Serves the permanently cached Gemini-generated sample poster/banner PNG artwork.
+    """
+    if sample_id not in ALLOWED_POSTER_IDS:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Sample poster not found.",
+        )
+
+    target = SAMPLES_DIR / f"{sample_id}.png"
+    if not target.exists():
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Sample poster artwork not ready yet.",
+        )
+
+    return FileResponse(
+        path=target,
+        media_type="image/png",
+        filename=f"{sample_id}.png",
+        headers={"Cache-Control": "public, max-age=86400"},
+    )
+
+
 @router.get("/{sample_id}.jpg")
 def get_sample_thumbnail(sample_id: str) -> FileResponse:
     """
-    Serves the crisp 9:16 JPEG thumbnail for each universal 30s sample video.
+    Serves the crisp 9:16 JPEG thumbnail extracted from each Gemini 30s sample video.
     """
     if sample_id not in UNIVERSAL_BY_ID:
         raise HTTPException(
@@ -143,7 +171,7 @@ def get_sample_thumbnail(sample_id: str) -> FileResponse:
 @router.get("/{sample_id}.mp4")
 def stream_sample_reel(sample_id: str) -> FileResponse:
     """
-    Streams playable 30s sample commercial MP4 reels with HTTP Range support for expo-video.
+    Streams playable 30s Gemini AI sample commercial MP4 reels with HTTP Range support for expo-video.
     """
     if sample_id in UNIVERSAL_BY_ID:
         target = SAMPLES_DIR / f"{sample_id}.mp4"
