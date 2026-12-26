@@ -777,9 +777,10 @@
                   </select>
                   <select id="q-status">
                     <option value="all">All Statuses</option>
+                    <option value="queued">In Queue</option>
+                    <option value="generating">Generating</option>
                     <option value="posted">IG Posted</option>
                     <option value="generated_only">Ready for Post</option>
-                    <option value="generating">Generating</option>
                     <option value="failed">Failed</option>
                   </select>
                   <button class="btn btn-danger btn-sm" id="truncate-media-btn">🗑 Truncate Media</button>
@@ -1325,10 +1326,10 @@
     }
 
     function renderMediaCard(c) {
-      const pillClass = c.status === 'posted' ? 'pill-success' : c.status === 'generated_only' ? 'pill-primary' : c.status === 'failed' ? 'pill-danger' : 'pill-warning';
+      const pillClass = c.status === 'posted' ? 'pill-success' : c.status === 'generated_only' ? 'pill-primary' : c.status === 'failed' ? 'pill-danger' : c.status === 'queued' ? 'pill-cyan' : 'pill-warning';
       const thumbHtml = c.thumbnail_url
         ? `<img src="${esc(c.thumbnail_url)}" alt="${esc(c.campaign_title)}" loading="lazy" />`
-        : `<div style="color:var(--text-3);font-size:12px;">${c.status === 'generating' ? '⏳ Generating...' : 'No file'}</div>`;
+        : `<div style="color:var(--text-3);font-size:12px;">${c.status === 'generating' ? '⏳ Generating...' : c.status === 'queued' ? '🕒 Waiting in FIFO Queue...' : 'No file'}</div>`;
       const safeJson = esc(JSON.stringify(c));
       return `
         <div class="media-card" onclick='openMediaModal(${safeJson})'>
@@ -1362,13 +1363,24 @@
       }
       document.getElementById('mm-meta').innerHTML = `
         <span>Status: <b>${esc(c.status_label)}</b></span>
-        ${c.instagram_permalink ? `<a href="${esc(c.instagram_permalink)}" target="_blank" style="color:var(--secondary);font-weight:700;">Open on Instagram ↗</a>` : ''}
+        <div style="display:flex;gap:8px;align-items:center;">
+          ${c.status === 'failed' ? `<button class="btn btn-primary btn-sm" onclick="retryJob(${c.id})">↻ Re-Queue Job</button>` : ''}
+          ${c.instagram_permalink ? `<a href="${esc(c.instagram_permalink)}" target="_blank" style="color:var(--secondary);font-weight:700;">Open on Instagram ↗</a>` : ''}
+        </div>
       `;
       document.getElementById('media-modal-backdrop').classList.add('open');
     }
     function closeMediaModal() {
       document.getElementById('mm-stage').innerHTML = '';
       document.getElementById('media-modal-backdrop').classList.remove('open');
+    }
+    async function retryJob(jobId) {
+      try {
+        const res = await api(`/api/admin/queues/retry/${jobId}`, { method: 'POST' });
+        toast(res.message);
+        closeMediaModal();
+        loadQueues();
+      } catch (err) { toast(err.message, true); }
     }
     document.getElementById('media-modal-backdrop').onclick = (e) => { if (e.target.id === 'media-modal-backdrop') closeMediaModal(); };
 

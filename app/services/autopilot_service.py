@@ -20,7 +20,7 @@ from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import List, Optional, Tuple
 
-from sqlalchemy import text
+from sqlalchemy import or_, text
 from sqlalchemy.orm import Session
 
 from app.config import get_settings
@@ -72,6 +72,10 @@ _SCHEDULER_STARTED = False
 _SCHEDULER_LOCK = threading.Lock()
 _EXECUTING_JOB_IDS = set()
 _EXEC_LOCK = threading.Lock()
+_QUEUE_WAKE_EVENT = threading.Event()
+
+RETRY_BACKOFF_SECONDS = [60, 180, 600]  # 1m -> 3m -> 10m automatic retries
+STALE_GENERATING_MINUTES = 15
 
 PEAK_HOURS_VIDEO_IST = [(19, 0), (20, 30), (18, 0)]  # 07:00 PM, 08:30 PM, 06:00 PM IST
 PEAK_HOURS_IMAGE_IST = [(11, 30), (13, 0), (17, 30)]  # 11:30 AM, 01:00 PM, 05:30 PM IST
@@ -100,6 +104,10 @@ def ensure_autopilot_columns() -> None:
     post_cols = {
         "media_path": "VARCHAR(400) NULL",
         "thumbnail_path": "VARCHAR(400) NULL",
+        "retry_count": "INTEGER NOT NULL DEFAULT 0",
+        "max_retries": "INTEGER NOT NULL DEFAULT 3",
+        "next_retry_at": "DATETIME NULL",
+        "started_at": "DATETIME NULL",
     }
     user_cols = {
         "is_active": "BOOLEAN NOT NULL DEFAULT 1",
@@ -481,6 +489,8 @@ def build_autopilot_overview(
                 scheduled_for=j.executed_at or j.scheduled_for,
                 scheduled_ist_label=format_ist_label(j.executed_at or j.scheduled_for),
                 status=j.status,
+                retry_count=int(getattr(j, "retry_count", 0) or 0),
+                max_retries=int(getattr(j, "max_retries", 3) or 3),
                 auto_post_instagram=(
                     bool(cfg_row.video_auto_instagram_post)
                     if j.media_type == "video"
@@ -551,11 +561,15 @@ def execute_autopilot_job_by_id(job_id: int) -> None:
     quota_consumed_kind: Optional[str] = None
     try:
         job = db.query(ScheduledAutoPost).filter(ScheduledAutoPost.id == job_id).first()
-        if job is None or job.status not in ("generating", "scheduled", "failed"):
+        if job is None or job.status not in ("queued", "generating", "scheduled", "failed"):
             return
 
         user = db.query(User).filter(User.id == job.user_id).first()
         if user is None or not getattr(user, "is_active", True):
+            job.status = "cancelled"
+            job.error_message = "Account inactive or removed."
+            job.executed_at = datetime.now(timezone.utc)
+            db.commit()
             return
 
         cfg_row = get_or_create_autopilot_settings(db, user.id)
@@ -570,8 +584,10 @@ def execute_autopilot_job_by_id(job_id: int) -> None:
         try:
             assert_can_generate(db, user, kind, requested_duration_seconds=8)
         except Exception as quota_exc:
+            # Permanent quota/expiry block — do not retry endlessly
             job.status = "failed"
             job.error_message = str(getattr(quota_exc, "detail", quota_exc))
+            job.next_retry_at = None
             job.executed_at = datetime.now(timezone.utc)
             db.commit()
             notify_user(
@@ -586,6 +602,7 @@ def execute_autopilot_job_by_id(job_id: int) -> None:
             return
 
         job.status = "generating"
+        job.started_at = datetime.now(timezone.utc)
         job.error_message = None
         db.commit()
 
@@ -787,27 +804,48 @@ def execute_autopilot_job_by_id(job_id: int) -> None:
                 )
 
     except Exception as exc:
-        logger.exception("[AutoPilot] Job %s failed", job_id)
+        logger.exception("[AutoPilot] Job %s encountered error", job_id)
         try:
             job = db.query(ScheduledAutoPost).filter(ScheduledAutoPost.id == job_id).first()
             if job is not None:
                 if quota_consumed_kind:
                     refund_quota(db, job.user_id, quota_consumed_kind)  # type: ignore[arg-type]
-                job.status = "failed"
-                job.error_message = str(exc)[:300]
-                job.executed_at = datetime.now(timezone.utc)
-                db.commit()
-                notify_user(
-                    db,
-                    job.user_id,
-                    category="autopilot_failed",
-                    title="⚠️ Auto-Pilot Run Failed",
-                    body=f"Could not complete '{job.campaign_title}': {str(exc)[:140]}",
-                    data={"screen": "Home", "job_id": job.id},
-                    channel_id="adcraft_default",
-                )
+
+                cur_retries = int(getattr(job, "retry_count", 0) or 0)
+                max_ret = int(getattr(job, "max_retries", 3) or 3)
+                err_txt = str(exc)[:300]
+
+                if cur_retries < max_ret:
+                    backoff_sec = RETRY_BACKOFF_SECONDS[min(cur_retries, len(RETRY_BACKOFF_SECONDS) - 1)]
+                    job.retry_count = cur_retries + 1
+                    job.status = "queued"
+                    job.next_retry_at = datetime.now(timezone.utc) + timedelta(seconds=backoff_sec)
+                    job.error_message = f"Retry {job.retry_count}/{max_ret} scheduled after error: {err_txt}"
+                    db.commit()
+                    logger.warning(
+                        "[AutoPilot] Re-queued job %s for retry %s/%s in %ss",
+                        job.id,
+                        job.retry_count,
+                        max_ret,
+                        backoff_sec,
+                    )
+                else:
+                    job.status = "failed"
+                    job.next_retry_at = None
+                    job.error_message = err_txt
+                    job.executed_at = datetime.now(timezone.utc)
+                    db.commit()
+                    notify_user(
+                        db,
+                        job.user_id,
+                        category="autopilot_failed",
+                        title="⚠️ Auto-Pilot Run Failed",
+                        body=f"Could not complete '{job.campaign_title}' after {max_ret} retries: {err_txt[:130]}",
+                        data={"screen": "Home", "job_id": job.id},
+                        channel_id="adcraft_default",
+                    )
         except Exception:
-            pass
+            logger.exception("[AutoPilot] Failed while recording job %s retry/failure", job_id)
     finally:
         for f in temp_files:
             f.unlink(missing_ok=True)
@@ -816,15 +854,53 @@ def execute_autopilot_job_by_id(job_id: int) -> None:
             _EXECUTING_JOB_IDS.discard(job_id)
 
 
-def process_due_autopilot_jobs() -> int:
+def recover_interrupted_autopilot_jobs(include_all_generating: bool = False) -> int:
     """
-    Just-In-Time Scheduler:
-    Scans users with Auto-Pilot enabled and creates + dispatches a Video or Image
-    task ONLY when its scheduled Date & Time (`video_next_run_at` / `image_next_run_at`)
-    has arrived! Immediately advances the next run slot so nothing ever double-fires.
+    Crash & Restart Recovery:
+    - On server startup (`include_all_generating=True`): any job left in `generating`
+      from a previous crash/restart is immediately re-queued (`status='queued'`) so it
+      completes automatically once the service comes back up!
+    - During normal runtime (`include_all_generating=False`): recovers any orphaned job
+      stuck in `generating` longer than STALE_GENERATING_MINUTES.
     """
     db = SessionLocal()
-    dispatched = 0
+    recovered = 0
+    try:
+        now = datetime.now(timezone.utc)
+        q = db.query(ScheduledAutoPost).filter(ScheduledAutoPost.status == "generating")
+        rows = q.all()
+        for row in rows:
+            if row.id in _EXECUTING_JOB_IDS:
+                continue
+            started = _aware_utc(row.started_at or row.created_at)
+            is_stale = (now - started) > timedelta(minutes=STALE_GENERATING_MINUTES)
+            if include_all_generating or is_stale:
+                row.status = "queued"
+                row.next_retry_at = None
+                row.started_at = None
+                row.error_message = "Recovered automatically after service restart — resuming in queue."
+                recovered += 1
+        if recovered > 0:
+            db.commit()
+            _QUEUE_WAKE_EVENT.set()
+            logger.info("[AutoPilot] Recovered %d interrupted job(s) back into queue.", recovered)
+    except Exception:
+        logger.exception("[AutoPilot] Error during interrupted-job recovery")
+    finally:
+        db.close()
+    return recovered
+
+
+def enqueue_due_autopilot_jobs() -> int:
+    """
+    Just-In-Time Durable Enqueuer:
+    Scans active users whose scheduled Date & Time (`video_next_run_at` / `image_next_run_at`)
+    has arrived (including any missed window while the server was offline!), inserts a
+    persistent `status='queued'` job into SQLite, advances the next cadence slot, and wakes
+    the sequential FIFO worker thread.
+    """
+    db = SessionLocal()
+    enqueued = 0
     try:
         now = datetime.now(timezone.utc)
         active_cfgs = (
@@ -846,7 +922,7 @@ def process_due_autopilot_jobs() -> int:
             topics = _build_campaign_topics(profile)
             brand = profile.business_name if profile else "Our Brand"
 
-            # 1) Video due check — create task JUST IN TIME
+            # 1) Video due check (catches missed offline runs too!) -> enqueue into durable SQLite queue
             if (
                 cfg_row.auto_video_enabled
                 and cfg_row.video_next_run_at is not None
@@ -862,8 +938,10 @@ def process_due_autopilot_jobs() -> int:
                         campaign_title=title,
                         offer_text=offer,
                         caption=f"{title} — {offer}\n\n#AdCraftAI #{brand.replace(' ', '')} #ReelsIndia",
-                        scheduled_for=now,
-                        status="generating",
+                        scheduled_for=_aware_utc(cfg_row.video_next_run_at),
+                        status="queued",
+                        retry_count=0,
+                        max_retries=3,
                     )
                     db.add(job)
                     cfg_row.video_run_index = idx + 1
@@ -879,18 +957,12 @@ def process_due_autopilot_jobs() -> int:
                         advance_from_now=True,
                     )
                     db.commit()
-                    db.refresh(job)
-                    threading.Thread(
-                        target=execute_autopilot_job_by_id,
-                        args=(job.id,),
-                        daemon=True,
-                    ).start()
-                    dispatched += 1
+                    enqueued += 1
                 else:
                     cfg_row.video_next_run_at = None
                     db.commit()
 
-            # 2) Images (Poster / Banner) due check — create task JUST IN TIME
+            # 2) Images (Poster / Banner) due check -> enqueue into durable SQLite queue
             want_posters = bool(cfg_row.auto_poster_enabled)
             want_banners = bool(cfg_row.auto_banner_enabled) and banner_allowed
             if (
@@ -915,8 +987,10 @@ def process_due_autopilot_jobs() -> int:
                         campaign_title=title,
                         offer_text=offer,
                         caption=f"{title} — {offer}\n\n#AdCraftAI #{brand.replace(' ', '')} #BrandPoster",
-                        scheduled_for=now,
-                        status="generating",
+                        scheduled_for=_aware_utc(cfg_row.image_next_run_at),
+                        status="queued",
+                        retry_count=0,
+                        max_retries=3,
                     )
                     db.add(job)
                     cfg_row.image_run_index = idx + 1
@@ -932,28 +1006,65 @@ def process_due_autopilot_jobs() -> int:
                         advance_from_now=True,
                     )
                     db.commit()
-                    db.refresh(job)
-                    threading.Thread(
-                        target=execute_autopilot_job_by_id,
-                        args=(job.id,),
-                        daemon=True,
-                    ).start()
-                    dispatched += 1
+                    enqueued += 1
                 else:
                     cfg_row.image_next_run_at = None
                     db.commit()
 
+        if enqueued > 0:
+            _QUEUE_WAKE_EVENT.set()
+            logger.info("[AutoPilot] Enqueued %d due job(s) into persistent FIFO queue.", enqueued)
     except Exception:
         logger.exception("[AutoPilot] Error scanning due schedules")
     finally:
         db.close()
-    return dispatched
+    return enqueued
+
+
+def _pick_next_queued_job_id() -> Optional[int]:
+    db = SessionLocal()
+    try:
+        now = datetime.now(timezone.utc)
+        row = (
+            db.query(ScheduledAutoPost)
+            .filter(
+                ScheduledAutoPost.status == "queued",
+                or_(
+                    ScheduledAutoPost.next_retry_at.is_(None),
+                    ScheduledAutoPost.next_retry_at <= now,
+                ),
+            )
+            .order_by(ScheduledAutoPost.scheduled_for.asc(), ScheduledAutoPost.id.asc())
+            .first()
+        )
+        return row.id if row is not None else None
+    except Exception:
+        logger.exception("[AutoPilot] Error fetching next queued job")
+        return None
+    finally:
+        db.close()
+
+
+def process_due_autopilot_jobs() -> int:
+    """
+    Public tick trigger (used by `/api/autopilot/cron-tick` and Super Admin `Run Due Scheduler Check`):
+    Recovers any stale jobs, enqueues any due/missed schedule slots, and wakes the FIFO queue worker.
+    """
+    recovered = recover_interrupted_autopilot_jobs(include_all_generating=False)
+    enqueued = enqueue_due_autopilot_jobs()
+    if recovered > 0 or enqueued > 0:
+        _QUEUE_WAKE_EVENT.set()
+    return recovered + enqueued
 
 
 def start_autopilot_background_scheduler() -> None:
     """
-    Lightweight background daemon checking every 60 seconds whether any user's
-    scheduled Video or Image Auto-Pilot time has arrived.
+    Starts two crash-proof daemon threads on FastAPI startup:
+      1. Enqueuer Thread: Immediately recovers interrupted jobs from prior crash/restart +
+         catches any missed schedules while offline, then checks every 20 seconds.
+      2. Persistent FIFO Queue Worker: Processes queued jobs sequentially ONE-BY-ONE so
+         no API rate-limit storm or FFmpeg memory crash can kill tasks, with automatic
+         3x retry on transient errors.
     """
     global _SCHEDULER_STARTED
     with _SCHEDULER_LOCK:
@@ -961,11 +1072,43 @@ def start_autopilot_background_scheduler() -> None:
             return
         _SCHEDULER_STARTED = True
 
-    def _loop() -> None:
-        logger.info("[AutoPilot] Just-In-Time background scheduler started (30s interval).")
-        time.sleep(10)
-        while True:
-            process_due_autopilot_jobs()
-            time.sleep(30)
+    def _enqueuer_loop() -> None:
+        logger.info("[AutoPilot] Crash-recovery & due-schedule enqueuer started (20s interval).")
+        try:
+            # 1) Immediately recover any tasks interrupted when the server restarted/crashed
+            recover_interrupted_autopilot_jobs(include_all_generating=True)
+            # 2) Short boot settle, then immediately catch up any missed scheduled slots!
+            time.sleep(5)
+            enqueue_due_autopilot_jobs()
+        except Exception:
+            logger.exception("[AutoPilot] Startup recovery tick error")
 
-    threading.Thread(target=_loop, daemon=True, name="autopilot-scheduler").start()
+        while True:
+            try:
+                time.sleep(20)
+                recover_interrupted_autopilot_jobs(include_all_generating=False)
+                enqueue_due_autopilot_jobs()
+            except Exception:
+                logger.exception("[AutoPilot] Enqueuer loop error (continuing safely)")
+
+    def _fifo_worker_loop() -> None:
+        logger.info("[AutoPilot] Sequential FIFO queue worker thread started.")
+        time.sleep(3)
+        while True:
+            try:
+                next_job_id = _pick_next_queued_job_id()
+                if next_job_id is not None:
+                    logger.info("[AutoPilot] FIFO worker executing job_id=%s", next_job_id)
+                    execute_autopilot_job_by_id(next_job_id)
+                    # Brief cool-down between sequential jobs to respect API limits
+                    time.sleep(2)
+                    continue
+                # Wait cleanly until woken by enqueuer or 15s poll for scheduled retry timers
+                _QUEUE_WAKE_EVENT.wait(timeout=15)
+                _QUEUE_WAKE_EVENT.clear()
+            except Exception:
+                logger.exception("[AutoPilot] FIFO worker loop caught unexpected error (staying alive)")
+                time.sleep(5)
+
+    threading.Thread(target=_enqueuer_loop, daemon=True, name="autopilot-enqueuer").start()
+    threading.Thread(target=_fifo_worker_loop, daemon=True, name="autopilot-fifo-worker").start()

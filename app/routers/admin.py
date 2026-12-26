@@ -137,11 +137,15 @@ def _serialize_creation(j: ScheduledAutoPost, user_map: Optional[Dict[int, Dict[
         if has_thumb
         else (media_url if (has_media and j.media_type != "video") else None)
     )
+    retry_cnt = int(getattr(j, "retry_count", 0) or 0)
+    max_ret = int(getattr(j, "max_retries", 3) or 3)
     status_label = (
         "IG POSTED"
         if j.status == "posted"
         else "READY FOR POST"
         if j.status == "generated_only"
+        else (f"QUEUED (RETRY {retry_cnt}/{max_ret})" if retry_cnt > 0 else "IN QUEUE")
+        if j.status == "queued"
         else j.status.upper()
     )
     owner = (user_map or {}).get(j.user_id, {})
@@ -156,6 +160,8 @@ def _serialize_creation(j: ScheduledAutoPost, user_map: Optional[Dict[int, Dict[
         "offer_text": j.offer_text,
         "status": j.status,
         "status_label": status_label,
+        "retry_count": retry_cnt,
+        "max_retries": max_ret,
         "media_url": media_url,
         "thumbnail_url": thumb_url,
         "has_file": has_media,
@@ -736,7 +742,7 @@ def admin_queues_and_media(
     q = db.query(ScheduledAutoPost).filter(ScheduledAutoPost.status != "cancelled")
     if media_type in ("video", "poster", "banner"):
         q = q.filter(ScheduledAutoPost.media_type == media_type)
-    if status_filter in ("posted", "generated_only", "generating", "failed"):
+    if status_filter in ("queued", "posted", "generated_only", "generating", "failed"):
         q = q.filter(ScheduledAutoPost.status == status_filter)
 
     rows = q.order_by(ScheduledAutoPost.created_at.desc()).limit(60).all()
@@ -757,10 +763,33 @@ def admin_trigger_scheduler_tick(
         "ok": True,
         "dispatched": dispatched,
         "message": (
-            f"Dispatched {dispatched} due Auto-Pilot job{'s' if dispatched != 1 else ''}."
+            f"Queued {dispatched} due/recovered Auto-Pilot job{'s' if dispatched != 1 else ''} into FIFO worker."
             if dispatched > 0
-            else "Scheduler checked — no Auto-Pilot jobs are due at this exact minute."
+            else "Queue checked — no due or stuck jobs right now."
         ),
+    }
+
+
+@router.post("/queues/retry/{job_id}")
+def admin_retry_autopilot_job(
+    job_id: int,
+    _admin: Dict[str, Any] = Depends(get_current_admin),
+    db: Session = Depends(get_db),
+) -> Dict[str, Any]:
+    from app.services.autopilot_service import _QUEUE_WAKE_EVENT
+
+    job = db.query(ScheduledAutoPost).filter(ScheduledAutoPost.id == job_id).first()
+    if job is None:
+        raise HTTPException(status_code=404, detail="Auto-Pilot job not found.")
+    job.status = "queued"
+    job.retry_count = 0
+    job.next_retry_at = None
+    job.error_message = "Manually re-queued by Super Admin."
+    db.commit()
+    _QUEUE_WAKE_EVENT.set()
+    return {
+        "ok": True,
+        "message": f"Job #{job.id} ('{job.campaign_title}') re-queued in FIFO worker!",
     }
 
 

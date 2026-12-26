@@ -426,6 +426,8 @@ class ScheduledAutoPostOut(BaseModel):
     scheduled_for: datetime
     scheduled_ist_label: str
     status: str
+    retry_count: int = 0
+    max_retries: int = 3
     auto_post_instagram: bool = True
     media_url: Optional[str] = None
     thumbnail_url: Optional[str] = None

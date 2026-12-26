@@ -256,7 +256,11 @@ class ScheduledAutoPost(Base):
     offer_text = Column(String(200), default="", nullable=False)
     caption = Column(Text, default="", nullable=False)
     scheduled_for = Column(DateTime(timezone=True), index=True, nullable=False)
-    status = Column(String(25), default="generating", nullable=False)  # generating|posted|generated_only|failed|cancelled
+    status = Column(String(25), default="queued", nullable=False)  # queued|generating|posted|generated_only|failed|cancelled
+    retry_count = Column(Integer, default=0, nullable=False)
+    max_retries = Column(Integer, default=3, nullable=False)
+    next_retry_at = Column(DateTime(timezone=True), nullable=True)
+    started_at = Column(DateTime(timezone=True), nullable=True)
     media_path = Column(String(400), nullable=True)
     thumbnail_path = Column(String(400), nullable=True)
     instagram_media_id = Column(String(80), nullable=True)
