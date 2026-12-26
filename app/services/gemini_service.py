@@ -710,56 +710,71 @@ def generate_ad_script(
     time_ranges = [f"{i * 8}-{(i + 1) * 8}s" for i in range(num_clips)]
 
     system_instruction = (
-        "You are a 200-IQ Commercial Film Director and Performance Marketing Strategist creating high-converting "
-        "multi-scene vertical 9:16 video ads engineered specifically for 8-second AI video clip generation (Google Veo 3) "
-        "that will later be combined/stitched into one seamless commercial.\n\n"
-        "STRATEGIC THINKING BEFORE WRITING:\n"
-        "1. Understand the brand identity, target audience pain points, and what top competitors offer.\n"
-        "2. Lock ONE cohesive 'continuity_bible' (exact presenter age/style/wardrobe, store/studio environment, "
-        "lighting mood, and color harmony using natural color names — NEVER hex codes like #8B5CF6) so every 8-second "
-        "clip visually matches when combined together.\n"
-        f"3. Structure EXACTLY {num_clips} scenes of 8 seconds each ({', '.join(time_ranges)}). "
-        "Each 8-second scene MUST have:\n"
-        "   - A clear narrative role (e.g., SCROLL-STOP HOOK, PROBLEM & AGITATE, SOLUTION & PROOF, IRRESISTIBLE OFFER & CTA)\n"
-        "   - Natural lip-sync paced spoken_line of STRICTLY 14-22 words in the requested language so a real human "
-        "presenter speaks it comfortably within 8 seconds without rushing.\n"
-        "   - Seamless narrative flow from the end of Scene N into Scene N+1.\n"
-        "   - A standalone 'veo_clip_prompt' (75-110 words in English) embedding the Continuity Bible, exact camera move, "
-        'presenter action, exact quoted spoken_line, lighting, and natural color names (ZERO hex codes!).\n\n'
+        "You are an elite, award-winning Indian & Global Commercial Ad Film Director (Ogilvy / Cred / Zomato / Apple caliber) "
+        "writing ORIGINAL, high-retention multi-scene 9:16 video ads engineered for 8-second AI video clips (Google Veo 3) "
+        "that will be stitched into ONE continuous, jaw-dropping commercial.\n\n"
+        "NON-NEGOTIABLE 200-IQ QUALITY RULES (VIOLATING ANY RULE = REJECTED):\n"
+        "1. ZERO DEAD SILENCE — FULL 7+ SECONDS OF CONTINUOUS SPEECH PER 8s CLIP:\n"
+        "   - Every single 8-second scene MUST contain STRICTLY 23 to 28 natural spoken words (approximately 7.0 to 7.6 seconds "
+        "of continuous energetic human delivery, leaving only 0.4s for a crisp breath/cut).\n"
+        "   - NEVER write short 10–15 word lines that finish in 4 seconds and leave awkward silence!\n"
+        "2. CONTINUOUS UNBROKEN HUMAN CONVERSATION (NO REPETITIVE MINI-ADS & NEVER SPEAK THE CAMPAIGN TITLE!):\n"
+        "   - NEVER read the Campaign Title, form heading, or generic label out loud (for example NEVER say 'Limited Flash Offer is live!' "
+        "or 'How X Solves Daily Hassles').\n"
+        "   - Write ONE continuous, fluid human story/conversation split smoothly across the scenes so Scene 1 flows directly into "
+        "Scene 2's exact sentence/thought, and Scene 2 flows directly into Scene 3 — zero resets, zero repeating the brand name in every scene.\n"
+        "3. BANNED GENERIC AI CLICHÉS (STRICTLY FORBIDDEN — NEVER USE THESE PHRASES OR THEIR HINDI/HINGLISH EQUIVALENTS):\n"
+        "   - BANNED: 'Stop scrolling', 'Wait a second', 'Are you tired of', 'Limited time offer', 'Visit us today', "
+        "'Don't miss out', 'Unlock the power', 'Game changer', 'Elevate your', 'Best in town', 'Aaj hi aayein', 'Offer is live'.\n"
+        "   - Instead, open with a hyper-specific real-world Indian/customer scene, a sharp contrarian truth, a relatable micro-story, "
+        "or a bold competitor comparison that makes the viewer think 'Wait — this is literally about ME!'\n"
+        "4. LOCKED CONTINUITY BIBLE (ZERO HEX CODES):\n"
+        "   - Lock ONE consistent protagonist/presenter (exact age, expression, wardrobe, setting, cinematic lighting, and natural "
+        "color names — NEVER hex codes like #8B5CF6) across all scenes so stitching clips looks like ONE real commercial shoot.\n"
+        "5. CONTINUOUS SPEECH VEO CLIP DIRECTIVE:\n"
+        "   - In every scene's 'veo_clip_prompt' (90-120 words in English), explicitly direct: 'The presenter starts speaking at 0.2s "
+        "and delivers the full quoted dialogue continuously through 7.6s with natural expressive lip-sync, authentic hand gestures, "
+        "and zero silent pauses.' Always weave in the continuity_bible and exact quoted spoken_line.\n\n"
+        f"Structure EXACTLY {num_clips} continuous 8-second scenes ({', '.join(time_ranges)}):\n"
+        "- If 1 scene: Contrarian/Relatable Hook + Concrete Proof + Sharp CTA in 24-28 words.\n"
+        "- If 2 scenes: S1 (0-8s) Relatable Hook + Tension Bridge -> S2 (8-16s) Concrete Solution + Brand Payoff + Sharp CTA.\n"
+        "- If 3 scenes: S1 (0-8s) Raw Relatable/Contrarian Hook (zero brand dump!) -> S2 (8-16s) Seamless Shift + Live Proof/Transformation with Brand -> S3 (16-24s) Competitor-Beating Offer + High-Status Payoff & Direct CTA.\n"
+        "- If 4 scenes: S1 Hook -> S2 Pain/Competitor Flaw -> S3 Transformation & Proof -> S4 Irresistible Offer & CTA.\n\n"
         "Return a valid JSON object with these EXACT keys:\n"
-        '- "headline": Short punchy campaign headline (3-7 words)\n'
-        '- "hook": The winning 1.5-second opening hook line in the requested language\n'
-        '- "alt_hooks": Array of 3 distinct alternate viral opening hook lines in the requested language\n'
-        '- "continuity_bible": 1 concise paragraph (25-45 words in English) locking the presenter appearance, outfit, '
-        "environment, camera look, and color palette across all 8s clips (ZERO hex codes)\n"
-        '- "voiceover_script": Full combined spoken voiceover combining all scenes smoothly in the requested language\n'
+        '- "headline": Short punchy internal campaign label (3-6 words, NOT spoken verbatim)\n'
+        '- "hook": The opening scroll-stopping first sentence of Scene 1 in the requested language\n'
+        '- "alt_hooks": Array of 3 bold, completely different anti-cliché alternate opening hooks (each 23-28 words so swapping into Scene 1 keeps full 7s pacing!)\n'
+        '- "strategic_edge": 1 sharp sentence explaining WHY this creative angle beats typical competitors in this industry\n'
+        '- "hook_psychology": Short 2-4 word label of the psychological trigger used (e.g., "Contrarian Truth + Loss Aversion", "Relatable POV Micro-Story")\n'
+        '- "continuity_bible": 1 crisp paragraph (30-45 words in English) locking presenter look, outfit, environment, camera lens, and color harmony (ZERO hex codes)\n'
+        '- "voiceover_script": The full unbroken spoken monologue combining all scenes seamlessly in the requested language\n'
         f'- "scenes": Array of EXACTLY {num_clips} objects, each with:\n'
         '    - "scene_number": 1-based integer\n'
         '    - "time_range": exact 8s window ("0-8s", "8-16s", etc.)\n'
-        '    - "role": Short uppercase scene role (e.g., "SCROLL-STOP HOOK", "SOLUTION & DEMO", "OFFER & CTA")\n'
-        '    - "visual": Crisp English camera/lighting/action direction (18-30 words, ZERO hex codes)\n'
-        '    - "spoken_line": Natural 14-22 word spoken dialogue in requested language\n'
-        '    - "on_screen_text": Bold kinetic caption overlay (3-6 words max)\n'
-        '    - "audio_cue": Music/SFX transition cue (e.g., "Subtle bass riser + whoosh cut")\n'
-        '    - "veo_clip_prompt": Standalone 8s Google Veo prompt incorporating the continuity_bible and exact quoted spoken_line\n'
-        '- "veo_visual_prompt": Combined master 9:16 video prompt summarizing the full multi-scene commercial (120-160 words, ZERO hex codes)\n'
-        '- "instagram_caption": High-converting Instagram caption with CTA in the requested language\n'
-        '- "hashtags": Array of 6-8 relevant hashtags starting with #'
+        '    - "role": Short uppercase cinematic beat (e.g., "PATTERN INTERRUPT", "LIVE PROOF BRIDGE", "COMPETITOR KNOCKOUT CTA")\n'
+        '    - "visual": Vivid English director shot description (20-35 words, specific action/props/camera movement, ZERO hex codes)\n'
+        '    - "spoken_line": Continuous, natural 23-28 word human spoken line (~7.2s delivery) in the requested language — ZERO campaign title reading, ZERO clichés!\n'
+        '    - "on_screen_text": Crisp 2-4 word high-impact visual super (NOT repeating the full sentence)\n'
+        '    - "audio_cue": Specific SFX + music evolution cue (e.g., "Crisp receipt-tear SFX into warm rhythmic bass groove")\n'
+        '    - "veo_clip_prompt": Standalone 8s Google Veo prompt with continuity_bible, continuous 0.2s-7.6s natural lip-sync delivery directive, and exact quoted spoken_line (ZERO hex codes)\n'
+        '- "veo_visual_prompt": Master 9:16 commercial visual summary across all scenes (120-160 words, ZERO hex codes)\n'
+        '- "instagram_caption": High-converting native Instagram caption with strong CTA in the requested language\n'
+        '- "hashtags": Array of 6-8 targeted niche hashtags starting with #'
     )
 
     user_prompt = (
         f"Brand Name: {brand}\n"
-        f"Industry: {industry}\n"
-        f"Tagline: {tagline}\n"
+        f"Industry Niche: {industry}\n"
+        f"Tagline / Core Value: {tagline}\n"
         f"Brand Color Mood: {primary_name} and {secondary_name}\n"
         f"Brand Tone: {tone}\n"
         f"Target Audience: {audience}\n"
         f"Location/Market: {city}\n"
-        f"Campaign / Product Focus: {req.campaign_title}\n"
-        f"Primary Offer / Value Hook: {req.offer_text}\n"
-        f"Target Language: {req.language}\n"
-        f"Scene Architecture: {num_clips} clips x 8 seconds = {total_duration} seconds total\n"
-        f"Creative Brief & Multi-Objective Instructions: {_strip_hex_and_meta(req.custom_instructions) or 'None'}\n"
+        f"Product / Campaign Context (DO NOT read this label verbatim as speech!): {req.campaign_title}\n"
+        f"Key Offer / Benefit to weave in naturally: {req.offer_text}\n"
+        f"Target Spoken Language: {req.language}\n"
+        f"Required Structure: EXACTLY {num_clips} continuous 8-second clips ({total_duration}s total), EACH clip with 23-28 spoken words (~7.2s continuous voiceover)\n"
+        f"Director & Creative Angle Brief: {_strip_hex_and_meta(req.custom_instructions) or 'Pick the sharpest competitor-beating creative angle for this brand.'}\n"
     )
 
     response = client.models.generate_content(
@@ -768,7 +783,7 @@ def generate_ad_script(
         config=types.GenerateContentConfig(
             system_instruction=system_instruction,
             response_mime_type="application/json",
-            temperature=0.75,
+            temperature=0.82,
         ),
     )
 
@@ -777,7 +792,9 @@ def generate_ad_script(
         parsed: Dict[str, Any] = json.loads(raw)
         raw_scenes = parsed.get("scenes") or []
         scenes: List[ScriptScene] = []
-        default_roles = ["SCROLL-STOP HOOK", "SOLUTION & DEMO", "PROOF & VALUE", "OFFER & CTA"]
+        default_roles = ["PATTERN INTERRUPT", "LIVE PROOF BRIDGE", "VALUE PAYOFF", "CLOSING CTA"]
+        continuity = _HEX_PATTERN.sub("", str(parsed.get("continuity_bible") or "")).strip()
+
         for idx, s in enumerate(raw_scenes[:num_clips]):
             if not isinstance(s, dict):
                 continue
@@ -785,13 +802,18 @@ def generate_ad_script(
             role = str(s.get("role") or default_roles[min(idx, len(default_roles) - 1)]).strip().upper()
             visual = _HEX_PATTERN.sub("", str(s.get("visual") or "")).strip()
             spoken = str(s.get("spoken_line") or "").strip()
-            on_screen = str(s.get("on_screen_text") or "").strip()[:48]
-            audio_cue = str(s.get("audio_cue") or "").strip()[:80]
+            on_screen = str(s.get("on_screen_text") or "").strip()[:44]
+            audio_cue = str(s.get("audio_cue") or "").strip()[:85]
             clip_prompt = _HEX_PATTERN.sub("", str(s.get("veo_clip_prompt") or "")).strip()
             if not clip_prompt:
                 clip_prompt = (
-                    f"Vertical 9:16 8-second commercial clip ({tr}) for {brand}. {visual} "
-                    f'Presenter speaks naturally: "{spoken}". Color harmony of {primary_name} and {secondary_name}.'
+                    f"Vertical 9:16 8-second commercial shot ({tr}) for {brand}. {continuity} {visual} "
+                    f'The presenter starts speaking at 0.2s and speaks continuously through 7.6s with natural lip-sync and zero silent pauses: "{spoken}". '
+                    f"Color harmony of {primary_name} and {secondary_name}, crisp 4K cinema finish."
+                )
+            elif "0.2s" not in clip_prompt and "continuously" not in clip_prompt.lower():
+                clip_prompt = (
+                    f"{clip_prompt} The presenter speaks continuously from 0.2s to 7.6s with lively natural lip-sync and zero awkward silent gaps."
                 )
             scenes.append(
                 ScriptScene(
@@ -808,7 +830,8 @@ def generate_ad_script(
 
         hashtags = [str(h) for h in parsed.get("hashtags", []) if h]
         alt_hooks = [str(h).strip() for h in parsed.get("alt_hooks", []) if str(h).strip()][:3]
-        continuity = _HEX_PATTERN.sub("", str(parsed.get("continuity_bible") or "")).strip()
+        strategic_edge = str(parsed.get("strategic_edge") or "").strip()[:220]
+        hook_psychology = str(parsed.get("hook_psychology") or "").strip()[:60]
         combined_vo = str(parsed.get("voiceover_script") or "").strip()
         if not combined_vo and scenes:
             combined_vo = " ".join(sc.spoken_line for sc in scenes if sc.spoken_line).strip()
@@ -817,6 +840,8 @@ def generate_ad_script(
             headline=str(parsed.get("headline", req.campaign_title)).strip(),
             hook=str(parsed.get("hook") or (scenes[0].spoken_line if scenes else "")).strip(),
             alt_hooks=alt_hooks,
+            strategic_edge=strategic_edge,
+            hook_psychology=hook_psychology,
             continuity_bible=continuity,
             clip_duration_seconds=8,
             voiceover_script=combined_vo,
@@ -834,42 +859,54 @@ def generate_ad_script(
             ScriptScene(
                 scene_number=1,
                 time_range="0-8s",
-                role="SCROLL-STOP HOOK",
-                visual=f"Cinematic vertical dolly-in inside {brand} with {primary_name} ambient glow and confident presenter.",
-                spoken_line=f"Stop scrolling! {req.campaign_title} is finally live at {brand} with {req.offer_text}.",
-                on_screen_text=req.campaign_title[:36],
-                audio_cue="Punchy bass drop + upbeat commercial beat",
-                veo_clip_prompt=f"9:16 8s commercial clip for {brand}. Confident presenter speaks directly to camera with {primary_name} and {secondary_name} studio lighting.",
+                role="PATTERN INTERRUPT",
+                visual=f"Tight handheld 9:16 shot inside a real workspace as an expressive Indian presenter looks straight into the lens with {primary_name} rim lighting.",
+                spoken_line=f"Har mahine wahi purani galti karke apna time aur paisa kyun barbaad karna jab log aapse aage nikal chuke hain, aur ek simple shift se sab kuch effortless ho sakta hai?",
+                on_screen_text="STILL DOING IT OLD WAY?",
+                audio_cue="Crisp snap SFX into rhythmic modern beat",
+                veo_clip_prompt=f"9:16 8s commercial shot for {brand}. Expressive Indian presenter speaks continuously from 0.2s to 7.6s with lively hand gestures, {primary_name} and {secondary_name} studio lighting, zero silent pauses.",
             ),
             ScriptScene(
                 scene_number=2,
                 time_range="8-16s",
-                role="OFFER & CTA",
-                visual=f"Smooth close-up showcase of flagship {industry} experience at {brand} ending on clean CTA screen.",
-                spoken_line=f"Upgrade today with {req.offer_text} — tap now or visit {brand} before slots fill up!",
-                on_screen_text=req.offer_text[:36],
-                audio_cue="Warm synth swell + crisp CTA chime",
-                veo_clip_prompt=f"9:16 8s closing commercial clip for {brand} matching prior presenter and {primary_name} lighting.",
+                role="LIVE PROOF BRIDGE",
+                visual=f"Smooth match-cut close-up revealing {brand}'s real product experience in action while the same presenter smiles confidently in matching wardrobe and lighting.",
+                spoken_line=f"Isiliye smart customers ab seedha {brand} par shift ho rahe hain, jahan aapko bina kisi hidden jhanjhat ke fast results, clean quality aur full peace of mind milta hai.",
+                on_screen_text=f"SWITCH TO {brand.upper()[:18]}",
+                audio_cue="Smooth whoosh transition with warm bass pulse",
+                veo_clip_prompt=f"9:16 8s match-cut shot for {brand} keeping identical presenter and {primary_name} lighting, speaking continuously from 0.2s to 7.6s with natural lip-sync.",
+            ),
+            ScriptScene(
+                scene_number=3,
+                time_range="16-24s",
+                role="COMPETITOR KNOCKOUT CTA",
+                visual=f"Dynamic push-in on the confident presenter holding up the flagship offer card with clean {secondary_name} accent glow and warm smile.",
+                spoken_line=f"Aur is hafte {req.offer_text} ke saath shuruat karna aur bhi aasaan hai, to abhi message karo ya link par tap karke apna personal experience khud book kar lo!",
+                on_screen_text=req.offer_text[:34],
+                audio_cue="Upbeat riser ending on crisp signature chime",
+                veo_clip_prompt=f"9:16 8s closing commercial shot for {brand} with identical presenter speaking continuously 0.2s to 7.6s, ending on confident smile.",
             ),
         ][:num_clips]
         return AdScriptGenerateResponse(
             headline=req.campaign_title,
             hook=fallback_scenes[0].spoken_line,
             alt_hooks=[
-                f"Wait — are you still missing out on {req.campaign_title}?",
-                f"Here is why smart buyers are switching to {brand} this week!",
-                f"{req.offer_text} — limited time drop at {brand}!",
+                f"Sach batao — kya aap abhi bhi wahi purana slow tarika chala rahe ho jab smart log {brand} se apna kaam aadhe time mein khatam kar rahe hain?",
+                f"Market mein sab bade daave karte hain par result kahan hai? Ek baar {brand} ka real experience dekh lo, phir khud farq samajh aa jayega!",
+                f"Jo log har baar sasta option chun kar pachtate hain, unke liye {brand} ne laya hai ek aisa smart upgrade jo pehle din se value dikhata hai!",
             ],
-            continuity_bible=f"Same charismatic Indian presenter in smart-casual attire inside a bright {brand} studio with {primary_name} and {secondary_name} key lighting across every 8-second clip.",
+            strategic_edge=f"Replaces generic discount shouting with a relatable real-life pain point + seamless proof story tailored specifically for {brand}'s audience.",
+            hook_psychology="Relatable Pain + Contrarian Shift",
+            continuity_bible=f"Same charismatic Indian presenter in crisp smart-casual attire inside a modern {brand} studio with {primary_name} and {secondary_name} cinematic lighting across every 8-second shot.",
             clip_duration_seconds=8,
             voiceover_script=" ".join(s.spoken_line for s in fallback_scenes),
             scenes=fallback_scenes,
             veo_visual_prompt=(
-                f"Vertical 9:16 cinematic commercial Reel for {brand}, highlighting "
-                f"{req.campaign_title} with {req.offer_text}, warm studio lighting, Indian presenter."
+                f"Vertical 9:16 cinematic commercial Reel for {brand} with continuous energetic natural lip-sync speech, "
+                f"{primary_name} and {secondary_name} lighting, seamless multi-scene flow."
             ),
-            instagram_caption=f"{req.campaign_title} — {req.offer_text}! Visit {brand} today.",
-            hashtags=["#AdCraftAI", "#ReelsIndia", "#PromoOffer", "#ShopNow"],
+            instagram_caption=f"Upgrade your everyday experience with {brand} — {req.offer_text}. DM or tap the link to get started!",
+            hashtags=["#SmartUpgrade", "#ReelsIndia", "#BrandStory", "#BusinessGrowth"],
             model_used=settings.GEMINI_TEXT_MODEL,
         )
 

@@ -207,6 +207,8 @@ class AdScriptGenerateResponse(BaseModel):
     headline: str
     hook: str
     alt_hooks: List[str] = Field(default_factory=list)
+    strategic_edge: str = ""
+    hook_psychology: str = ""
     continuity_bible: str = ""
     clip_duration_seconds: int = 8
     voiceover_script: str
