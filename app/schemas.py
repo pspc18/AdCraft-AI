@@ -153,12 +153,13 @@ class BannerGenerateRequest(BaseModel):
 
 class VideoGenerateRequest(BaseModel):
     campaign_title: str = Field(..., min_length=2, max_length=120)
-    offer_text: str = Field(..., min_length=2, max_length=160)
+    offer_text: str = Field(..., min_length=2, max_length=200)
     language: Literal["Hindi", "Hinglish", "English"] = "Hinglish"
     aspect_ratio: Literal["9:16", "16:9", "1:1"] = "9:16"
-    duration_seconds: int = Field(default=10, ge=3, le=15)
+    duration_seconds: int = Field(default=8, ge=3, le=32)
     generate_audio: bool = True
-    custom_instructions: str = Field(default="", max_length=800)
+    custom_instructions: str = Field(default="", max_length=1600)
+    scene_prompts: List[str] = Field(default_factory=list, max_length=4)
 
 
 class VideoJobCreateResponse(BaseModel):
@@ -176,6 +177,7 @@ class VideoJobStatusResponse(BaseModel):
     status: Literal["processing", "completed", "failed"]
     download_url: Optional[str] = None
     error: Optional[str] = None
+    progress_message: Optional[str] = None
     optimized_prompt: Optional[str] = None
     voiceover_script: Optional[str] = None
     model_used: Optional[str] = None

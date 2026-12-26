@@ -2,7 +2,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 from threading import Lock
-from typing import Any, Dict, Optional, Set, Tuple
+from typing import Any, Dict, List, Optional, Set, Tuple
 import logging
 import time
 import uuid
@@ -54,21 +54,35 @@ settings = get_settings()
 
 
 @dataclass
+class SceneClipTask:
+    index: int
+    prompt: str
+    provider: str  # "fal" | "google_omni" | "google"
+    operation: Any
+    model_used: str
+    status: str = "processing"  # "processing" | "downloaded" | "failed"
+    clip_path: Optional[Path] = None
+    error: Optional[str] = None
+
+
+@dataclass
 class VideoJobRecord:
     job_id: str
     user_id: int
     status: str  # "processing" | "completed" | "failed"
-    provider: str  # "fal" | "google" | "demo"
+    provider: str  # "fal" | "google" | "google_omni" | "multi_scene" | "demo"
     operation: Any
     optimized_prompt: str
     voiceover_script: str
     campaign_title: str
     offer_text: str
     language: str = "Hinglish"
+    aspect_ratio: str = "9:16"
     model_used: str = ""
     is_demo: bool = False
     temp_file_path: Optional[Path] = None
     error: Optional[str] = None
+    scene_tasks: List[SceneClipTask] = field(default_factory=list)
     created_at: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
 
 
@@ -321,36 +335,62 @@ def start_video_generation(
     provider = settings.VIDEO_PROVIDER
     operation: Any = None
     model_used = settings.FAL_VIDEO_MODEL if provider == "fal" else settings.VEO_VIDEO_MODEL
+    scene_tasks: List[SceneClipTask] = []
+    clean_scene_prompts = [p.strip() for p in (payload.scene_prompts or []) if p and p.strip()][:4]
 
-    try:
-        if provider == "fal" and settings.FAL_KEY:
-            request_id, model_used = start_fal_veo_video_job(
-                visual_prompt=visual_prompt,
-                duration_seconds=payload.duration_seconds,
+    def _launch_single_clip(clip_prompt: str, clip_dur: int) -> Tuple[str, Any, str]:
+        if settings.VIDEO_PROVIDER == "fal" and settings.FAL_KEY:
+            req_id, mdl = start_fal_veo_video_job(
+                visual_prompt=clip_prompt,
+                duration_seconds=clip_dur,
                 generate_audio=payload.generate_audio,
             )
-            operation = request_id
-        elif settings.VEO_VIDEO_MODEL.startswith("gemini-omni") and not settings.USE_VERTEX_AI:
-            provider = "google_omni"
-            operation, model_used = start_omni_video_job(
-                visual_prompt=visual_prompt,
+            return "fal", req_id, mdl
+        if settings.VEO_VIDEO_MODEL.startswith("gemini-omni") and not settings.USE_VERTEX_AI:
+            inter_id, mdl = start_omni_video_job(
+                visual_prompt=clip_prompt,
                 aspect_ratio=payload.aspect_ratio,
-                duration_seconds=payload.duration_seconds,
+                duration_seconds=clip_dur,
                 resolution=settings.VEO_RESOLUTION,
             )
+            return "google_omni", inter_id, mdl
+        op, mdl = start_veo_video_job(
+            visual_prompt=clip_prompt,
+            duration_seconds=clip_dur,
+            generate_audio=payload.generate_audio,
+        )
+        return "google", op, mdl
+
+    try:
+        if len(clean_scene_prompts) >= 2:
+            # Multi-scene 8s Storyboard mode: launch all 8s clips in parallel and stitch via FFmpeg!
+            provider = "multi_scene"
+            for idx, sp in enumerate(clean_scene_prompts):
+                if idx > 0:
+                    time.sleep(0.4)
+                clip_prov, clip_op, clip_mdl = _launch_single_clip(sp, 8)
+                model_used = clip_mdl
+                scene_tasks.append(
+                    SceneClipTask(
+                        index=idx,
+                        prompt=sp,
+                        provider=clip_prov,
+                        operation=clip_op,
+                        model_used=clip_mdl,
+                    )
+                )
         else:
-            provider = "google"
-            operation, model_used = start_veo_video_job(
-                visual_prompt=visual_prompt,
-                duration_seconds=payload.duration_seconds,
-                generate_audio=payload.generate_audio,
-            )
+            single_prompt = clean_scene_prompts[0] if len(clean_scene_prompts) == 1 else visual_prompt
+            single_dur = min(15, max(5, payload.duration_seconds))
+            provider, operation, model_used = _launch_single_clip(single_prompt, single_dur)
+            visual_prompt = single_prompt
     except Exception as exc:
         if settings.ENABLE_DEMO_FALLBACK:
             logger.warning("Veo video provider unavailable (%s); falling back to demo reel.", exc)
             provider = "demo"
             is_demo = True
             model_used = "demo-fallback"
+            scene_tasks = []
         else:
             failed = True
             logger.exception("Video generation job creation failed")
@@ -373,8 +413,10 @@ def start_video_generation(
         campaign_title=payload.campaign_title,
         offer_text=payload.offer_text,
         language=payload.language,
+        aspect_ratio=payload.aspect_ratio,
         model_used=model_used,
         is_demo=is_demo,
+        scene_tasks=scene_tasks,
     )
     with _JOBS_LOCK:
         _VIDEO_JOBS[job_id] = record
@@ -387,9 +429,13 @@ def start_video_generation(
         model_used=model_used,
         is_demo=is_demo,
         message=(
-            f"Google AI ({model_used}) {payload.aspect_ratio} video ad generation started."
-            if not is_demo
-            else "Rendering Demo Preview Reel."
+            f"Rendering {len(scene_tasks)} linked 8s scenes ({len(scene_tasks) * 8}s total) — will auto-stitch into 1 HD video!"
+            if len(scene_tasks) >= 2
+            else (
+                f"Google AI ({model_used}) {payload.aspect_ratio} video ad generation started."
+                if not is_demo
+                else "Rendering Demo Preview Reel."
+            )
         ),
     )
 
@@ -430,6 +476,113 @@ def get_video_status(
         )
 
     temp_path = settings.TEMP_VIDEOS_DIR / f"{job_id}.mp4"
+
+    # --- Multi-Scene 8s Parallel Render + FFmpeg Stitch Branch ---
+    if record.provider == "multi_scene" and record.scene_tasks:
+        total_clips = len(record.scene_tasks)
+        done_count = 0
+
+        for task in record.scene_tasks:
+            if task.status == "downloaded" and task.clip_path and task.clip_path.exists():
+                done_count += 1
+                continue
+
+            clip_file = settings.TEMP_VIDEOS_DIR / f"{job_id}_s{task.index}.mp4"
+            try:
+                if task.provider == "fal":
+                    state, res = poll_fal_veo_job(task.model_used, str(task.operation))
+                    if state == "completed":
+                        download_fal_video_to_temp(res, clip_file)
+                        task.clip_path = clip_file
+                        task.status = "downloaded"
+                        done_count += 1
+                elif task.provider == "google_omni":
+                    inter = poll_omni_video_job(str(task.operation))
+                    st = getattr(inter, "status", "in_progress")
+                    if st == "completed":
+                        save_omni_video_to_temp(inter, str(clip_file))
+                        task.clip_path = clip_file
+                        task.status = "downloaded"
+                        done_count += 1
+                    elif st not in ("in_progress", "requires_action"):
+                        raise RuntimeError(f"Scene {task.index + 1} ended with status '{st}'")
+                else:
+                    updated_op = poll_veo_video_operation(task.operation)
+                    task.operation = updated_op
+                    if getattr(updated_op, "done", False):
+                        if getattr(updated_op, "error", None):
+                            raise RuntimeError(str(updated_op.error))
+                        download_veo_video_to_temp(updated_op, str(clip_file))
+                        task.clip_path = clip_file
+                        task.status = "downloaded"
+                        done_count += 1
+            except Exception as exc:
+                logger.exception("Scene %d failed for multi-scene job %s", task.index + 1, job_id)
+                for t in record.scene_tasks:
+                    if t.clip_path:
+                        t.clip_path.unlink(missing_ok=True)
+                record.status = "failed"
+                record.error = f"Scene {task.index + 1}/{total_clips} failed: {exc}"
+                return VideoJobStatusResponse(
+                    job_id=job_id,
+                    status="failed",
+                    error=record.error,
+                    model_used=record.model_used,
+                    is_demo=False,
+                )
+
+        if done_count < total_clips:
+            return VideoJobStatusResponse(
+                job_id=job_id,
+                status="processing",
+                progress_message=f"Rendered {done_count}/{total_clips} scenes (8s each) — synthesizing remaining clips...",
+                optimized_prompt=record.optimized_prompt,
+                voiceover_script=record.voiceover_script,
+                model_used=record.model_used,
+                is_demo=False,
+            )
+
+        # All scenes downloaded -> Stitch seamlessly with FFmpeg into ONE continuous MP4!
+        ordered_clips = [t.clip_path for t in sorted(record.scene_tasks, key=lambda x: x.index) if t.clip_path]
+        try:
+            profile = _get_user_profile(current_user.id, db)
+            logo_path = Path(profile.logo_path) if profile and profile.logo_path else None
+            postprocess_reel_with_ffmpeg(
+                clip_paths=ordered_clips,
+                output_path=temp_path,
+                logo_path=logo_path if logo_path and logo_path.exists() else None,
+                headline_text=record.campaign_title,
+                cta_text=record.offer_text,
+                aspect_ratio=record.aspect_ratio,
+            )
+        except Exception as exc:
+            logger.exception("FFmpeg stitch failed for job %s", job_id)
+            temp_path.unlink(missing_ok=True)
+            record.status = "failed"
+            record.error = f"Failed to combine {total_clips} scenes: {exc}"
+            return VideoJobStatusResponse(
+                job_id=job_id,
+                status="failed",
+                error=record.error,
+                model_used=record.model_used,
+                is_demo=False,
+            )
+        finally:
+            for c in ordered_clips:
+                c.unlink(missing_ok=True)
+
+        record.status = "completed"
+        record.temp_file_path = temp_path
+        return VideoJobStatusResponse(
+            job_id=job_id,
+            status="completed",
+            download_url=f"/api/generate/video/download/{job_id}",
+            progress_message=f"Combined all {total_clips}×8s scenes into {total_clips * 8}s HD video!",
+            optimized_prompt=record.optimized_prompt,
+            voiceover_script=record.voiceover_script,
+            model_used=record.model_used,
+            is_demo=False,
+        )
 
     # --- Demo Fallback Branch ---
     if record.provider == "demo":
