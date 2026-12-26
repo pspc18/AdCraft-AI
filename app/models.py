@@ -1,5 +1,5 @@
 from datetime import datetime, timezone
-from sqlalchemy import Boolean, Column, DateTime, ForeignKey, Integer, String
+from sqlalchemy import Boolean, Column, DateTime, ForeignKey, Integer, String, Text
 from sqlalchemy.orm import relationship
 
 from app.database import Base
@@ -28,6 +28,16 @@ class User(Base):
         "InstagramConnection",
         back_populates="user",
         uselist=False,
+        cascade="all, delete-orphan",
+    )
+    push_tokens = relationship(
+        "DevicePushToken",
+        back_populates="user",
+        cascade="all, delete-orphan",
+    )
+    notification_logs = relationship(
+        "NotificationLog",
+        back_populates="user",
         cascade="all, delete-orphan",
     )
 
@@ -80,3 +90,51 @@ class InstagramConnection(Base):
     updated_at = Column(DateTime(timezone=True), default=utc_now, onupdate=utc_now, nullable=False)
 
     user = relationship("User", back_populates="instagram_connection")
+
+
+class OtpVerification(Base):
+    __tablename__ = "otp_verifications"
+
+    id = Column(Integer, primary_key=True, index=True)
+    phone = Column(String(15), index=True, nullable=False)
+    otp_code = Column(String(10), nullable=False)
+    delivery_channel = Column(String(20), default="whatsapp", nullable=False)
+    attempts = Column(Integer, default=0, nullable=False)
+    is_used = Column(Boolean, default=False, nullable=False)
+    expires_at = Column(DateTime(timezone=True), nullable=False)
+    created_at = Column(DateTime(timezone=True), default=utc_now, nullable=False)
+
+
+class DevicePushToken(Base):
+    __tablename__ = "device_push_tokens"
+
+    id = Column(Integer, primary_key=True, index=True)
+    user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), index=True, nullable=False)
+    token_hash = Column(String(64), index=True, nullable=False)
+    token = Column(String(512), nullable=False)
+    token_type = Column(String(20), default="fcm", nullable=False)  # "fcm" | "expo"
+    platform = Column(String(20), default="android", nullable=False)  # "android" | "ios" | "web"
+    device_name = Column(String(120), default="", nullable=False)
+    enabled = Column(Boolean, default=True, nullable=False)
+    last_used_at = Column(DateTime(timezone=True), default=utc_now, nullable=False)
+    created_at = Column(DateTime(timezone=True), default=utc_now, nullable=False)
+
+    user = relationship("User", back_populates="push_tokens")
+
+
+class NotificationLog(Base):
+    __tablename__ = "notification_logs"
+
+    id = Column(Integer, primary_key=True, index=True)
+    user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), index=True, nullable=True)
+    channel = Column(String(20), default="fcm", nullable=False)  # "fcm" | "expo" | "whatsapp"
+    category = Column(String(40), default="general", nullable=False)
+    title = Column(String(200), default="", nullable=False)
+    body = Column(Text, default="", nullable=False)
+    data_json = Column(Text, default="{}", nullable=False)
+    status = Column(String(20), default="sent", nullable=False)  # "sent" | "failed" | "skipped"
+    is_read = Column(Boolean, default=False, nullable=False)
+    error_message = Column(Text, nullable=True)
+    created_at = Column(DateTime(timezone=True), default=utc_now, nullable=False)
+
+    user = relationship("User", back_populates="notification_logs")

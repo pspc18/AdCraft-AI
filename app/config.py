@@ -23,6 +23,20 @@ class Settings(BaseSettings):
     JWT_EXPIRE_MINUTES: int = 10080  # 7 days
     MOCK_OTP: str = "1234"
 
+    # WhatsApp OTP (Chatway Gateway)
+    WHATSAPP_OTP_ENABLED: bool = True
+    OTP_EXPIRE_MINUTES: int = 5
+    OTP_RESEND_COOLDOWN_SECONDS: int = 30
+    CHATWAY_API_URL: str = "https://int.chatway.in/api/send-msg"
+    CHATWAY_USERNAME: str = ""
+    CHATWAY_TOKEN: str = ""
+
+    # Firebase Cloud Messaging (FCM HTTP v1)
+    FIREBASE_PROJECT_ID: str = "coaching-firebase-cb2b5"
+    FIREBASE_SERVICE_ACCOUNT_PATH: str = "storage/firebase/service-account.json"
+    FIREBASE_SERVICE_ACCOUNT_JSON: str = ""
+    CRON_SECRET: str = "adcraft_cron_secure_2026"
+
     # Database
     DATABASE_URL: str = f"sqlite:///{(BASE_DIR / 'promo_ai.db').as_posix()}"
 

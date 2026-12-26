@@ -33,6 +33,9 @@ class SendOtpResponse(BaseModel):
     account_exists: bool = False
     is_onboarded: bool = False
     business_name: Optional[str] = None
+    delivery_channel: Literal["whatsapp", "mock"] = "whatsapp"
+    otp_expires_in_seconds: int = 300
+    resend_cooldown_seconds: int = 30
 
 
 class VerifyOtpRequest(BaseModel):
@@ -249,4 +252,49 @@ class InstagramPublishResponse(BaseModel):
     instagram_media_id: str
     permalink: Optional[str] = None
     placement: str
+    message: str
+
+
+# --- Push Notification & FCM Schemas ---
+
+class RegisterPushTokenRequest(BaseModel):
+    token: str = Field(..., min_length=12, max_length=512)
+    platform: Literal["android", "ios", "web"] = "android"
+    token_type: Optional[Literal["fcm", "expo"]] = None
+    device_name: str = Field(default="", max_length=120)
+
+
+class UnregisterPushTokenRequest(BaseModel):
+    token: Optional[str] = Field(default=None, max_length=512)
+
+
+class NotificationItemOut(BaseModel):
+    id: int
+    channel: str
+    category: str
+    title: str
+    body: str
+    data: dict = Field(default_factory=dict)
+    status: str
+    is_read: bool
+    created_at: datetime
+
+
+class NotificationsListResponse(BaseModel):
+    items: List[NotificationItemOut]
+    unread_count: int
+    push_configured: bool
+    registered_devices: int
+
+
+class MarkReadRequest(BaseModel):
+    notification_ids: Optional[List[int]] = None
+
+
+class TestPushResponse(BaseModel):
+    success: bool
+    sent: int = 0
+    failed: int = 0
+    total_tokens: int = 0
+    push_configured: bool = False
     message: str

@@ -16,6 +16,7 @@ from app.schemas import (
     OfferSuggestionsRequest,
     OfferSuggestionsResponse,
 )
+from app.services.fcm_service import notify_user_async
 from app.services.gemini_service import (
     generate_daily_poster_ideas,
     generate_offer_suggestions,
@@ -81,6 +82,7 @@ def upsert_business_profile(
         .first()
     )
 
+    was_onboarded = bool(current_user.is_onboarded)
     if profile is None:
         profile = BusinessProfile(user_id=current_user.id, **payload.model_dump())
         db.add(profile)
@@ -91,6 +93,17 @@ def upsert_business_profile(
     current_user.is_onboarded = True
     db.commit()
     db.refresh(profile)
+
+    if not was_onboarded:
+        notify_user_async(
+            current_user.id,
+            category="brand_ready",
+            title=f"✨ {profile.business_name} Studio is Ready!",
+            body="Your brand palette, logo & 3 daily AI Poster Ideas are unlocked. Create your first viral ad!",
+            data={"screen": "PosterGenerator"},
+            channel_id="adcraft_default",
+        )
+
     return _profile_to_out(profile)
 
 

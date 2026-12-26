@@ -4,7 +4,8 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from app.config import get_settings
 from app.database import Base, engine
-from app.routers import auth, business, generate, instagram, legal, samples
+from app import models as _models  # noqa: F401 - ensure all SQLAlchemy tables register
+from app.routers import auth, business, generate, instagram, legal, notifications, samples
 
 logging.basicConfig(
     level=logging.INFO,
@@ -36,6 +37,7 @@ app.include_router(business.router, prefix=settings.API_V1_PREFIX)
 app.include_router(generate.router, prefix=settings.API_V1_PREFIX)
 app.include_router(samples.router, prefix=settings.API_V1_PREFIX)
 app.include_router(instagram.router, prefix=settings.API_V1_PREFIX)
+app.include_router(notifications.router, prefix=settings.API_V1_PREFIX)
 
 
 @app.get("/health", tags=["Health"])

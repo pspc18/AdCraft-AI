@@ -46,6 +46,7 @@ from app.services.gemini_service import (
     start_omni_video_job,
     start_veo_video_job,
 )
+from app.services.fcm_service import notify_user_async
 from app.services.video_postprocess import postprocess_reel_with_ffmpeg
 
 logger = logging.getLogger(__name__)
@@ -523,6 +524,14 @@ def get_video_status(
                         t.clip_path.unlink(missing_ok=True)
                 record.status = "failed"
                 record.error = f"Scene {task.index + 1}/{total_clips} failed: {exc}"
+                notify_user_async(
+                    current_user.id,
+                    category="video_failed",
+                    title="⚠️ AI Video Render Interrupted",
+                    body=f"Scene {task.index + 1} for '{record.campaign_title}' hit an error. Tap to retry cleanly.",
+                    data={"screen": "VideoCreator", "job_id": job_id},
+                    channel_id="video_renders",
+                )
                 return VideoJobStatusResponse(
                     job_id=job_id,
                     status="failed",
@@ -573,6 +582,14 @@ def get_video_status(
 
         record.status = "completed"
         record.temp_file_path = temp_path
+        notify_user_async(
+            current_user.id,
+            category="video_ready",
+            title=f"🎬 Your {total_clips * 8}s AI Reel is Ready!",
+            body=f"'{record.campaign_title}' finished stitching {total_clips} HD scenes. Tap to preview & post!",
+            data={"screen": "MyCreations", "job_id": job_id},
+            channel_id="video_renders",
+        )
         return VideoJobStatusResponse(
             job_id=job_id,
             status="completed",
@@ -671,6 +688,14 @@ def get_video_status(
 
         record.status = "completed"
         record.temp_file_path = temp_path
+        notify_user_async(
+            current_user.id,
+            category="video_ready",
+            title="🎬 Your AI Video Reel is Ready!",
+            body=f"'{record.campaign_title}' is rendered in HD and ready to share on Instagram!",
+            data={"screen": "MyCreations", "job_id": job_id},
+            channel_id="video_renders",
+        )
         return VideoJobStatusResponse(
             job_id=job_id,
             status="completed",
@@ -746,6 +771,14 @@ def get_video_status(
 
         record.status = "completed"
         record.temp_file_path = temp_path
+        notify_user_async(
+            current_user.id,
+            category="video_ready",
+            title="🎬 Your AI Video Reel is Ready!",
+            body=f"'{record.campaign_title}' finished rendering in HD. Tap to preview & publish!",
+            data={"screen": "MyCreations", "job_id": job_id},
+            channel_id="video_renders",
+        )
         return VideoJobStatusResponse(
             job_id=job_id,
             status="completed",
@@ -819,6 +852,14 @@ def get_video_status(
 
     record.status = "completed"
     record.temp_file_path = temp_path
+    notify_user_async(
+        current_user.id,
+        category="video_ready",
+        title="🎬 Your AI Video Reel is Ready!",
+        body=f"'{record.campaign_title}' finished rendering in HD. Tap to preview & publish!",
+        data={"screen": "MyCreations", "job_id": job_id},
+        channel_id="video_renders",
+    )
 
     return VideoJobStatusResponse(
         job_id=job_id,

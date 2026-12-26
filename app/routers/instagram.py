@@ -23,6 +23,7 @@ from app.schemas import (
     InstagramPublishResponse,
     InstagramStatusResponse,
 )
+from app.services.fcm_service import notify_user_async
 from app.services.instagram_service import (
     build_meta_oauth_url,
     convert_to_instagram_jpeg,
@@ -476,7 +477,8 @@ async def publish_to_instagram(
     mobile device, publishes it directly to their connected Instagram Business/Creator
     account via Meta Graph API, and immediately deletes temporary server files.
     """
-    ig_user_id, access_token, _, _ = _resolve_credentials(current_user.id, db)
+    ig_user_id, access_token, ig_conn, _ = _resolve_credentials(current_user.id, db)
+    ig_handle = f"@{ig_conn.username}" if ig_conn and ig_conn.username else "your Instagram"
     if not ig_user_id or not access_token:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -507,6 +509,14 @@ async def publish_to_instagram(
                 caption=caption,
                 share_to_feed=share_to_feed,
             )
+            notify_user_async(
+                current_user.id,
+                category="instagram_published",
+                title="🚀 Reel Live on Instagram!",
+                body=f"Your AI Reel is now published on {ig_handle}. Tap to view your creations!",
+                data={"screen": "MyCreations", "permalink": permalink or "", "placement": "REELS"},
+                channel_id="social_publish",
+            )
             return InstagramPublishResponse(
                 success=True,
                 instagram_media_id=media_id,
@@ -531,6 +541,14 @@ async def publish_to_instagram(
             caption=caption,
             placement=target_placement,
             public_temp_url=public_temp_url,
+        )
+        notify_user_async(
+            current_user.id,
+            category="instagram_published",
+            title=f"🚀 Live on Instagram {target_placement.title()}!",
+            body=f"Your AI creative is now live on {ig_handle}. Keep your momentum going!",
+            data={"screen": "MyCreations", "permalink": permalink or "", "placement": target_placement},
+            channel_id="social_publish",
         )
         return InstagramPublishResponse(
             success=True,
