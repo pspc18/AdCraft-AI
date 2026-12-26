@@ -602,6 +602,7 @@
         <button class="nav-btn active" data-tab="overview">📊 Overview &amp; Revenue</button>
         <button class="nav-btn" data-tab="users">👥 Users &amp; Plans <span class="nav-badge" id="nav-users-cnt">0</span></button>
         <button class="nav-btn" data-tab="queues">🤖 Auto-Pilot &amp; Media <span class="nav-badge" id="nav-ap-cnt">0</span></button>
+        <button class="nav-btn" data-tab="broadcast">📢 Broadcasting Hub <span class="nav-badge" id="nav-tok-cnt">0</span></button>
         <button class="nav-btn" data-tab="revenue">💰 Revenue Ledger</button>
         <button class="nav-btn" data-tab="notifications">🔔 Notification Logs</button>
 
@@ -622,6 +623,7 @@
               <option value="overview">Overview &amp; Revenue</option>
               <option value="users">Users &amp; Plans</option>
               <option value="queues">Auto-Pilot &amp; Media</option>
+              <option value="broadcast">Broadcasting Hub</option>
               <option value="revenue">Revenue Ledger</option>
               <option value="notifications">Notification Logs</option>
             </select>
@@ -790,7 +792,138 @@
             </div>
           </section>
 
-          <!-- TAB 4: REVENUE LEDGER -->
+          <!-- TAB 4: BROADCASTING HUB -->
+          <section id="tab-broadcast" class="tab-pane">
+            <div class="kpi-grid" id="bc-kpi-grid"></div>
+
+            <div class="grid-2">
+              <!-- Composer -->
+              <div class="panel">
+                <div class="panel-head">
+                  <div>
+                    <div class="panel-title">Compose Push Broadcast</div>
+                    <div class="panel-sub">Send instant Firebase FCM / Expo Push + In-App alerts to all registered tokens or a targeted segment</div>
+                  </div>
+                  <span class="pill pill-success" id="bc-fcm-pill">FCM Checking...</span>
+                </div>
+
+                <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:14px;">
+                  <button type="button" class="btn btn-secondary btn-sm" onclick="applyBcPreset('offer')">🔥 Flash Upgrade Offer</button>
+                  <button type="button" class="btn btn-secondary btn-sm" onclick="applyBcPreset('feature')">🚀 New 24s Auto-Pilot</button>
+                  <button type="button" class="btn btn-secondary btn-sm" onclick="applyBcPreset('trial')">⏳ Trial Expiring Alert</button>
+                  <button type="button" class="btn btn-secondary btn-sm" onclick="applyBcPreset('weekend')">💡 Weekend Ad Tip</button>
+                </div>
+
+                <form id="bc-form">
+                  <div class="field">
+                    <label>Target Audience</label>
+                    <select id="bc-audience">
+                      <option value="all_tokens">All Registered Device Tokens (0)</option>
+                      <option value="all_active">All Active Users — Push + In-App Inbox (0)</option>
+                      <option value="trial">7-Day Free Trial Users (0)</option>
+                      <option value="paid">Paid Subscribers — Lite / Growth / Scale (0)</option>
+                      <option value="expiring_soon">Expiring Within 3 Days (0)</option>
+                      <option value="autopilot_on">AI Auto-Pilot Active Users (0)</option>
+                    </select>
+                  </div>
+
+                  <div class="field">
+                    <label>Notification Title *</label>
+                    <input id="bc-title" class="input" maxlength="160" placeholder="e.g. 🚀 24-Second AI Reels Auto-Pilot is Live!" required />
+                  </div>
+
+                  <div class="field">
+                    <label>Message Body *</label>
+                    <textarea id="bc-body" class="input" rows="3" maxlength="600" placeholder="Write a crisp, high-engagement announcement..." required style="resize:vertical;"></textarea>
+                  </div>
+
+                  <div class="detail-grid" style="margin-bottom:15px;">
+                    <div class="field" style="margin-bottom:0;">
+                      <label>Open Screen On Tap</label>
+                      <select id="bc-screen">
+                        <option value="Home">Home Dashboard</option>
+                        <option value="Subscription">Subscription Plans</option>
+                        <option value="PosterGenerator">AI Poster Studio</option>
+                        <option value="VideoCreator">AI Video Studio</option>
+                        <option value="Profile">Profile &amp; Auto-Pilot</option>
+                        <option value="NotificationLogs">Notification Logs</option>
+                      </select>
+                    </div>
+                    <div class="field" style="margin-bottom:0;">
+                      <label>Optional Rich Image URL (HTTPS)</label>
+                      <input id="bc-image" class="input" placeholder="https://aicraft.rusoft.in/..." />
+                    </div>
+                  </div>
+
+                  <!-- Live Mobile Push Preview -->
+                  <div style="background:var(--surface-2);border:1px solid var(--border-bright);border-radius:14px;padding:12px 14px;margin-bottom:15px;">
+                    <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:6px;">
+                      <span style="font-size:10px;font-weight:800;letter-spacing:0.8px;color:var(--secondary);text-transform:uppercase;">Live Mobile Push Preview</span>
+                      <span style="font-size:10.5px;color:var(--text-3);">AdCraft AI • now</span>
+                    </div>
+                    <div id="bc-prev-title" style="font-weight:700;font-size:13.5px;color:var(--text);">Your broadcast title appears here</div>
+                    <div id="bc-prev-body" style="font-size:12.5px;color:var(--text-2);margin-top:3px;line-height:1.45;">Your message preview updates live as you type...</div>
+                  </div>
+
+                  <button id="bc-send-btn" type="submit" class="btn btn-primary" style="width:100%;padding:12px;">
+                    📢 Send Broadcast to Selected Audience
+                  </button>
+                </form>
+              </div>
+
+              <!-- Registered Device Tokens -->
+              <div class="panel">
+                <div class="panel-head">
+                  <div>
+                    <div class="panel-title">Registered Push Device Tokens</div>
+                    <div class="panel-sub">Active FCM &amp; Expo device tokens saved in live DB</div>
+                  </div>
+                  <span class="pill pill-primary" id="bc-tok-pill">0 Tokens</span>
+                </div>
+                <div class="table-wrap" style="max-height:460px;overflow-y:auto;">
+                  <table>
+                    <thead>
+                      <tr>
+                        <th>User / Business</th>
+                        <th>Device</th>
+                        <th>Type</th>
+                        <th>Token</th>
+                        <th>Last Sync</th>
+                      </tr>
+                    </thead>
+                    <tbody id="bc-devices-body"></tbody>
+                  </table>
+                </div>
+              </div>
+            </div>
+
+            <!-- Recent Broadcast History -->
+            <div class="panel">
+              <div class="panel-head">
+                <div>
+                  <div class="panel-title">Recent Broadcast Campaigns</div>
+                  <div class="panel-sub">Delivery breakdown across push tokens and in-app inboxes</div>
+                </div>
+              </div>
+              <div class="table-wrap">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>Sent Time (IST)</th>
+                      <th>Campaign</th>
+                      <th>Audience</th>
+                      <th>Delivered Push</th>
+                      <th>In-App Only</th>
+                      <th>Failed</th>
+                    </tr>
+                  </thead>
+                  <tbody id="bc-history-body"></tbody>
+                </table>
+              </div>
+            </div>
+          </section>
+
+          <!-- TAB 5: REVENUE LEDGER -->
           <section id="tab-revenue" class="tab-pane">
             <div class="panel">
               <div class="panel-head">
@@ -851,6 +984,7 @@
                     <option value="account_login">Account Login / Status</option>
                     <option value="otp_login">WhatsApp OTP</option>
                     <option value="daily_ideas">Daily AI Ideas</option>
+                    <option value="admin_broadcast">Admin Broadcast</option>
                   </select>
                   <button class="btn btn-danger btn-sm" id="truncate-notifs-btn">🗑 Truncate Logs</button>
                 </div>
@@ -1021,6 +1155,7 @@
       overview: ['Executive Overview & Revenue', 'Live revenue, paid subscriptions, 7-day trials, Auto-Pilot & ad creation stats'],
       users: ['Users & Subscription Management', 'Search users, inspect business/Auto-Pilot details, assign plans & activate/deactivate accounts'],
       queues: ['Auto-Pilot Scheduler & Media Queue', 'Live armed IST schedules and generated Videos, Posters & Banners'],
+      broadcast: ['Broadcasting Hub (FCM & Push Messaging)', 'Send instant push broadcasts to all available device tokens or targeted user plans'],
       revenue: ['Revenue & Subscription Ledger', 'Complete invoice history across Lite (₹899), Growth (₹2,100) & Scale (₹6,700)'],
       notifications: ['System Workflow Notification Logs', 'Real-time audit log of WhatsApp OTP, FCM push, Instagram posts & Auto-Pilot events'],
     };
@@ -1041,6 +1176,7 @@
       if (currentTab === 'overview') loadOverview();
       else if (currentTab === 'users') loadUsers();
       else if (currentTab === 'queues') loadQueues();
+      else if (currentTab === 'broadcast') loadBroadcastHub();
       else if (currentTab === 'revenue') loadRevenue();
       else if (currentTab === 'notifications') loadNotifications();
     }
@@ -1506,6 +1642,165 @@
       } catch (err) { toast(err.message, true); }
     }
     document.getElementById('notif-cat-filter').onchange = loadNotifications;
+
+    const BC_PRESETS = {
+      offer: {
+        title: '🔥 Flat Launch Offer — Upgrade to Growth Plan!',
+        body: 'Unlock 78 AI Images, 6 AI 24s Reels, Instagram DM AI Replies & Brand Website at ₹2,100/28 days. Tap to upgrade now!',
+        screen: 'Subscription',
+      },
+      feature: {
+        title: '🚀 24-Second AI Reels Auto-Pilot is Live!',
+        body: 'Turn on AI Auto-Pilot in Profile to auto-generate 24s scripted brand Reels & auto-post directly on Instagram!',
+        screen: 'Profile',
+      },
+      trial: {
+        title: '⏳ Don’t Let Your Free Trial Credits Expire!',
+        body: 'Create your free AI Video & Posters today and post live on Instagram in 1 tap before Day 8.',
+        screen: 'Home',
+      },
+      weekend: {
+        title: '💡 3 Fresh Weekend AI Poster Ideas Ready!',
+        body: 'Boost weekend sales with luxury AI posters tailored to your business category. Open Poster Studio now!',
+        screen: 'PosterGenerator',
+      },
+    };
+
+    function applyBcPreset(key) {
+      const p = BC_PRESETS[key];
+      if (!p) return;
+      document.getElementById('bc-title').value = p.title;
+      document.getElementById('bc-body').value = p.body;
+      document.getElementById('bc-screen').value = p.screen;
+      syncBcPreview();
+    }
+
+    function syncBcPreview() {
+      document.getElementById('bc-prev-title').textContent =
+        document.getElementById('bc-title').value.trim() || 'Your broadcast title appears here';
+      document.getElementById('bc-prev-body').textContent =
+        document.getElementById('bc-body').value.trim() || 'Your message preview updates live as you type...';
+    }
+    document.getElementById('bc-title').addEventListener('input', syncBcPreview);
+    document.getElementById('bc-body').addEventListener('input', syncBcPreview);
+
+    async function loadBroadcastHub() {
+      try {
+        const d = await api('/api/admin/broadcast/stats');
+        document.getElementById('nav-tok-cnt').textContent = d.total_tokens;
+        document.getElementById('bc-tok-pill').textContent = `${d.total_tokens} Token${d.total_tokens === 1 ? '' : 's'}`;
+        const fcmPill = document.getElementById('bc-fcm-pill');
+        fcmPill.textContent = d.fcm_configured ? '● FCM HTTP v1 READY' : 'FCM NOT CONFIGURED';
+        fcmPill.className = 'pill ' + (d.fcm_configured ? 'pill-success' : 'pill-danger');
+
+        document.getElementById('bc-kpi-grid').innerHTML = `
+          <div class="kpi-card accent">
+            <div class="kpi-top"><span class="kpi-lbl">Available Tokens</span><div class="kpi-ico">📱</div></div>
+            <div class="kpi-val">${d.total_tokens}</div>
+            <div class="kpi-sub"><span>FCM: <b>${d.fcm_tokens}</b></span><span>• Expo: <b>${d.expo_tokens}</b></span></div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-top"><span class="kpi-lbl">Push Reachable Users</span><div class="kpi-ico">🔔</div></div>
+            <div class="kpi-val">${d.users_with_tokens}</div>
+            <div class="kpi-sub"><span>Unique accounts with live device tokens</span></div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-top"><span class="kpi-lbl">All Active Users</span><div class="kpi-ico">👥</div></div>
+            <div class="kpi-val">${d.audiences.all_active}</div>
+            <div class="kpi-sub"><span>Trial: <b>${d.audiences.trial}</b></span><span>• Paid: <b>${d.audiences.paid}</b></span></div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-top"><span class="kpi-lbl">Broadcasts Sent</span><div class="kpi-ico">📢</div></div>
+            <div class="kpi-val">${d.recent_broadcasts.length}</div>
+            <div class="kpi-sub"><span>Auto-Pilot Active: <b>${d.audiences.autopilot_on}</b></span></div>
+          </div>
+        `;
+
+        const sel = document.getElementById('bc-audience');
+        const curVal = sel.value || (d.audiences.all_tokens > 0 ? 'all_tokens' : 'all_active');
+        sel.innerHTML = `
+          <option value="all_tokens">All Registered Device Tokens (${d.audiences.all_tokens} users • ${d.total_tokens} tokens)</option>
+          <option value="all_active">All Active Users — Push + In-App Inbox (${d.audiences.all_active} users)</option>
+          <option value="trial">7-Day Free Trial Users (${d.audiences.trial} users)</option>
+          <option value="paid">Paid Subscribers — Lite / Growth / Scale (${d.audiences.paid} users)</option>
+          <option value="expiring_soon">Expiring Within 3 Days (${d.audiences.expiring_soon} users)</option>
+          <option value="autopilot_on">AI Auto-Pilot Active Users (${d.audiences.autopilot_on} users)</option>
+        `;
+        sel.value = curVal;
+
+        const devBody = document.getElementById('bc-devices-body');
+        if (!d.devices.length) {
+          devBody.innerHTML = '<tr><td colspan="5" class="empty">No device tokens registered yet. Users on standalone APK builds register FCM tokens automatically on login. You can still broadcast to <b>All Active Users</b> to deliver in-app alerts!</td></tr>';
+        } else {
+          devBody.innerHTML = d.devices.map(dev => `
+            <tr>
+              <td><div class="u-name">${esc(dev.business_name)}</div><div class="u-sub">+91 ${esc(dev.phone)}</div></td>
+              <td><div class="u-name">${esc(dev.device_name)}</div><div class="u-sub">${esc(dev.platform.toUpperCase())}</div></td>
+              <td><span class="pill pill-cyan">${esc(dev.token_type)}</span></td>
+              <td style="font-family:monospace;font-size:11.5px;color:var(--text-2);">${esc(dev.token_preview)}</td>
+              <td style="white-space:nowrap;">${esc(dev.last_used_ist)}</td>
+            </tr>
+          `).join('');
+        }
+
+        const histBody = document.getElementById('bc-history-body');
+        if (!d.recent_broadcasts.length) {
+          histBody.innerHTML = '<tr><td colspan="6" class="empty">No broadcast campaigns sent yet.</td></tr>';
+        } else {
+          histBody.innerHTML = d.recent_broadcasts.map(b => `
+            <tr>
+              <td style="white-space:nowrap;">${esc(b.created_ist)}</td>
+              <td><div class="u-name">${esc(b.title)}</div><div class="u-sub">${esc(b.body)}</div></td>
+              <td><span class="pill pill-primary">${esc(b.audience)} (${b.total})</span></td>
+              <td><span class="pill pill-success">${b.sent} Push</span></td>
+              <td><span class="pill pill-muted">${b.in_app} In-App</span></td>
+              <td><span class="pill ${b.failed > 0 ? 'pill-danger' : 'pill-muted'}">${b.failed} Failed</span></td>
+            </tr>
+          `).join('');
+        }
+      } catch (err) {
+        toast(err.message, true);
+      }
+    }
+
+    document.getElementById('bc-form').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const audience = document.getElementById('bc-audience').value;
+      const title = document.getElementById('bc-title').value.trim();
+      const body = document.getElementById('bc-body').value.trim();
+      const target_screen = document.getElementById('bc-screen').value;
+      const image_url = document.getElementById('bc-image').value.trim();
+      const label = document.getElementById('bc-audience').selectedOptions[0]?.textContent || audience;
+
+      if (!confirm(`Send this broadcast now?\n\nAudience: ${label}\nTitle: ${title}`)) return;
+
+      const btn = document.getElementById('bc-send-btn');
+      btn.disabled = true;
+      btn.textContent = 'Sending Broadcast...';
+      try {
+        const res = await api('/api/admin/broadcast/send', {
+          method: 'POST',
+          body: JSON.stringify({
+            title,
+            body,
+            audience,
+            target_screen,
+            image_url: image_url || null,
+          }),
+        });
+        toast(res.message);
+        document.getElementById('bc-title').value = '';
+        document.getElementById('bc-body').value = '';
+        document.getElementById('bc-image').value = '';
+        syncBcPreview();
+        loadBroadcastHub();
+      } catch (err) {
+        toast(err.message, true);
+      } finally {
+        btn.disabled = false;
+        btn.textContent = '📢 Send Broadcast to Selected Audience';
+      }
+    });
     document.getElementById('truncate-notifs-btn').onclick = async () => {
       if (!confirm('Truncate ALL Notification Logs from the database? This cannot be undone.')) return;
       try {

@@ -16,6 +16,7 @@ from app.dependencies import get_current_admin
 from app.models import (
     AutoPilotSettings,
     BusinessProfile,
+    DevicePushToken,
     InstagramConnection,
     NotificationLog,
     ScheduledAutoPost,
@@ -33,7 +34,7 @@ from app.services.autopilot_service import (
     process_due_autopilot_jobs,
     sync_autopilot_next_runs,
 )
-from app.services.fcm_service import notify_user_async
+from app.services.fcm_service import is_fcm_configured, notify_user, notify_user_async
 from app.services.subscription_service import (
     PLAN_CATALOG,
     activate_paid_plan,
@@ -90,6 +91,28 @@ class AdminAssignPlanRequest(BaseModel):
 
 class AdminTruncateRequest(BaseModel):
     target: Literal["autopilot_media", "notifications", "both"] = "both"
+
+
+class AdminBroadcastRequest(BaseModel):
+    title: str = Field(..., min_length=2, max_length=160)
+    body: str = Field(..., min_length=2, max_length=600)
+    audience: Literal[
+        "all_tokens",
+        "all_active",
+        "trial",
+        "paid",
+        "expiring_soon",
+        "autopilot_on",
+    ] = "all_tokens"
+    target_screen: Literal[
+        "Home",
+        "Subscription",
+        "PosterGenerator",
+        "VideoCreator",
+        "Profile",
+        "NotificationLogs",
+    ] = "Home"
+    image_url: Optional[str] = Field(default=None, max_length=500)
 
 
 @admin_page_router.get("/", response_class=HTMLResponse)
@@ -931,5 +954,212 @@ def admin_truncate_logs_and_media(
         "message": (
             f"Truncated {deleted_media_rows} Auto-Pilot media record(s) ({deleted_files} file(s)) "
             f"and {deleted_notif_rows} notification log(s)."
+        ),
+    }
+
+
+def _resolve_broadcast_target_users(
+    db: Session,
+    audience: str,
+) -> List[User]:
+    now_utc = datetime.now(timezone.utc)
+    active_users = db.query(User).filter(User.is_active.is_(True)).all()
+    if audience == "all_active":
+        return active_users
+
+    token_user_ids = {
+        row[0]
+        for row in db.query(DevicePushToken.user_id)
+        .filter(DevicePushToken.enabled.is_(True))
+        .distinct()
+        .all()
+    }
+    if audience == "all_tokens":
+        return [u for u in active_users if u.id in token_user_ids]
+
+    if audience == "autopilot_on":
+        ap_user_ids = {
+            row[0]
+            for row in db.query(AutoPilotSettings.user_id)
+            .filter(AutoPilotSettings.enabled.is_(True))
+            .all()
+        }
+        return [u for u in active_users if u.id in ap_user_ids]
+
+    matched: List[User] = []
+    for u in active_users:
+        sub = get_or_create_subscription(db, u)
+        exp = _aware_utc(sub.expires_at) or now_utc
+        rem_days = (exp - now_utc).total_seconds() / 86400.0
+        if audience == "trial" and sub.plan_id == "trial":
+            matched.append(u)
+        elif audience == "paid" and sub.plan_id in ("lite", "growth", "scale"):
+            matched.append(u)
+        elif audience == "expiring_soon" and rem_days <= 3.0:
+            matched.append(u)
+    return matched
+
+
+@router.get("/broadcast/stats")
+def admin_broadcast_stats(
+    _admin: Dict[str, Any] = Depends(get_current_admin),
+    db: Session = Depends(get_db),
+) -> Dict[str, Any]:
+    users_map = {u.id: u for u in db.query(User).all()}
+    profiles_map = {p.user_id: p for p in db.query(BusinessProfile).all()}
+
+    tokens = (
+        db.query(DevicePushToken)
+        .filter(DevicePushToken.enabled.is_(True))
+        .order_by(DevicePushToken.last_used_at.desc())
+        .all()
+    )
+    fcm_cnt = sum(1 for t in tokens if (t.token_type or "fcm") == "fcm")
+    expo_cnt = sum(1 for t in tokens if t.token_type == "expo")
+    unique_token_users = len({t.user_id for t in tokens})
+
+    devices = []
+    for t in tokens[:100]:
+        u = users_map.get(t.user_id)
+        prof = profiles_map.get(t.user_id)
+        raw_tok = t.token or ""
+        masked = f"{raw_tok[:12]}…{raw_tok[-8:]}" if len(raw_tok) > 24 else raw_tok
+        devices.append({
+            "id": t.id,
+            "user_id": t.user_id,
+            "phone": u.phone if u else "—",
+            "business_name": prof.business_name if prof else "Not Onboarded",
+            "platform": t.platform or "android",
+            "token_type": (t.token_type or "fcm").upper(),
+            "device_name": t.device_name or "Mobile Device",
+            "token_preview": masked,
+            "last_used_ist": _fmt_ist_dt(t.last_used_at or t.created_at),
+        })
+
+    audiences = {
+        "all_tokens": len(_resolve_broadcast_target_users(db, "all_tokens")),
+        "all_active": len(_resolve_broadcast_target_users(db, "all_active")),
+        "trial": len(_resolve_broadcast_target_users(db, "trial")),
+        "paid": len(_resolve_broadcast_target_users(db, "paid")),
+        "expiring_soon": len(_resolve_broadcast_target_users(db, "expiring_soon")),
+        "autopilot_on": len(_resolve_broadcast_target_users(db, "autopilot_on")),
+    }
+
+    # Aggregate recent broadcast campaigns by broadcast_id
+    bc_logs = (
+        db.query(NotificationLog)
+        .filter(NotificationLog.category == "admin_broadcast")
+        .order_by(NotificationLog.created_at.desc())
+        .limit(200)
+        .all()
+    )
+    grouped: Dict[str, Dict[str, Any]] = {}
+    for row in bc_logs:
+        parsed: Dict[str, Any] = {}
+        try:
+            parsed = json.loads(row.data_json or "{}")
+        except ValueError:
+            parsed = {}
+        bid = str(parsed.get("broadcast_id") or f"single-{row.id}")
+        if bid not in grouped:
+            grouped[bid] = {
+                "broadcast_id": bid,
+                "title": row.title,
+                "body": row.body,
+                "audience": parsed.get("audience", "all_tokens"),
+                "target_screen": parsed.get("screen", "Home"),
+                "created_ist": _fmt_ist_dt(row.created_at),
+                "total": 0,
+                "sent": 0,
+                "in_app": 0,
+                "failed": 0,
+            }
+        g = grouped[bid]
+        g["total"] += 1
+        if row.status == "sent":
+            g["sent"] += 1
+        elif row.status == "failed":
+            g["failed"] += 1
+        else:
+            g["in_app"] += 1
+
+    return {
+        "fcm_configured": is_fcm_configured(),
+        "total_tokens": len(tokens),
+        "fcm_tokens": fcm_cnt,
+        "expo_tokens": expo_cnt,
+        "users_with_tokens": unique_token_users,
+        "audiences": audiences,
+        "devices": devices,
+        "recent_broadcasts": list(grouped.values())[:20],
+    }
+
+
+@router.post("/broadcast/send")
+def admin_send_broadcast(
+    payload: AdminBroadcastRequest,
+    _admin: Dict[str, Any] = Depends(get_current_admin),
+    db: Session = Depends(get_db),
+) -> Dict[str, Any]:
+    """
+    Broadcasts a push notification (FCM HTTP v1 + Expo Push + In-App Inbox) across
+    all available registered device tokens / selected user segment.
+    """
+    import uuid as _uuid
+
+    targets = _resolve_broadcast_target_users(db, payload.audience)
+    if not targets:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=(
+                "No users with registered push tokens found yet. Select 'All Active Users' to deliver to everyone's In-App Inbox + any registered tokens."
+                if payload.audience == "all_tokens"
+                else "No matching active users found for the selected audience."
+            ),
+        )
+
+    broadcast_id = f"bc_{_uuid.uuid4().hex[:10]}"
+    clean_img = (payload.image_url or "").strip()
+    if clean_img and not clean_img.startswith("https://"):
+        clean_img = ""
+
+    total_tokens = 0
+    push_sent = 0
+    push_failed = 0
+    in_app_only = 0
+
+    for u in targets:
+        res = notify_user(
+            db,
+            u.id,
+            category="admin_broadcast",
+            title=payload.title.strip(),
+            body=payload.body.strip(),
+            data={
+                "screen": payload.target_screen,
+                "broadcast_id": broadcast_id,
+                "audience": payload.audience,
+            },
+            channel_id="adcraft_default",
+            image=clean_img or None,
+        )
+        toks = int(res.get("total_tokens", 0))
+        total_tokens += toks
+        push_sent += int(res.get("sent", 0))
+        push_failed += int(res.get("failed", 0))
+        if toks == 0:
+            in_app_only += 1
+
+    return {
+        "ok": True,
+        "broadcast_id": broadcast_id,
+        "targeted_users": len(targets),
+        "total_tokens": total_tokens,
+        "push_sent": push_sent,
+        "push_failed": push_failed,
+        "in_app_only": in_app_only,
+        "message": (
+            f"Broadcast delivered to {len(targets)} user(s): "
+            f"{push_sent} device push(es) sent, {in_app_only} in-app inbox, {push_failed} failed."
         ),
     }
