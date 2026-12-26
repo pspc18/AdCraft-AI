@@ -298,3 +298,74 @@ class TestPushResponse(BaseModel):
     total_tokens: int = 0
     push_configured: bool = False
     message: str
+
+
+# --- Subscription & Plan Quota Schemas ---
+
+class PlanFeaturesOut(BaseModel):
+    ai_instagram_posts: bool = True
+    ai_insta_dm_replies: bool = False
+    ai_whatsapp_replies: bool = False
+    meta_ads: bool = False
+    brand_website: bool = False
+    custom_domain: bool = False
+    free_edits_per_video: int = 1
+    ad_credit_inr: int = 0
+
+
+class PlanCatalogItemOut(BaseModel):
+    id: Literal["trial", "lite", "growth", "scale"]
+    name: str
+    price_inr: int
+    price_display: str
+    duration_days: int
+    videos_limit: int
+    images_limit: int
+    free_edits_per_video: int
+    ad_credit_inr: int = 0
+    ad_credit_leads_note: Optional[str] = None
+    badge: Optional[str] = None
+    highlight_note: Optional[str] = None
+    bullets: List[str]
+    features: PlanFeaturesOut
+
+
+class SubscriptionPaymentOut(BaseModel):
+    id: int
+    plan_id: str
+    plan_name: str
+    amount_inr: int
+    amount_display: str
+    duration_days: int
+    invoice_code: str
+    status: str
+    created_at: datetime
+
+
+class SubscriptionStatusResponse(BaseModel):
+    plan_id: Literal["trial", "lite", "growth", "scale"]
+    plan_name: str
+    status: Literal["active", "expired"]
+    is_trial: bool
+    is_expired: bool
+    requires_plan_upgrade: bool
+    day_number: int
+    duration_days: int
+    days_remaining: int
+    started_at: datetime
+    expires_at: datetime
+    videos_limit: int
+    videos_used: int
+    videos_remaining: int
+    images_limit: int
+    images_used: int
+    images_remaining: int
+    free_edits_per_video: int
+    ad_credit_inr: int
+    features: PlanFeaturesOut
+    plans: List[PlanCatalogItemOut]
+    payments: List[SubscriptionPaymentOut]
+
+
+class SelectPlanRequest(BaseModel):
+    plan_id: Literal["lite", "growth", "scale"]

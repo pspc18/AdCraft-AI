@@ -47,6 +47,11 @@ from app.services.gemini_service import (
     start_veo_video_job,
 )
 from app.services.fcm_service import notify_user_async
+from app.services.subscription_service import (
+    assert_can_generate,
+    consume_quota,
+    refund_quota,
+)
 from app.services.video_postprocess import postprocess_reel_with_ffmpeg
 
 logger = logging.getLogger(__name__)
@@ -211,7 +216,9 @@ def generate_banner(
     """
     Generates a photorealistic promotional banner via fal.ai (Ideogram v3 / FLUX Pro)
     or Google Imagen, streaming PNG bytes directly without permanent server storage.
+    Enforces 7-day trial & paid plan AI Image quota.
     """
+    assert_can_generate(db, current_user, "image")
     profile = _get_user_profile(current_user.id, db)
     _acquire_ai_slot(current_user.id, "banner", settings.AI_BANNER_COOLDOWN_SECONDS)
     is_demo = False
@@ -250,6 +257,8 @@ def generate_banner(
             ) from exc
     finally:
         _release_ai_slot(current_user.id, "banner", failed=failed)
+
+    consume_quota(db, current_user, "image")
 
     return Response(
         content=image_bytes,
@@ -314,6 +323,7 @@ def start_video_generation(
             message="Resuming your active AI video render (no duplicate credits used).",
         )
 
+    assert_can_generate(db, current_user, "video")
     _acquire_ai_slot(current_user.id, "video", settings.AI_VIDEO_COOLDOWN_SECONDS)
     failed = False
     try:
@@ -422,6 +432,8 @@ def start_video_generation(
     with _JOBS_LOCK:
         _VIDEO_JOBS[job_id] = record
 
+    consume_quota(db, current_user, "video")
+
     return VideoJobCreateResponse(
         job_id=job_id,
         status="processing",
@@ -524,6 +536,7 @@ def get_video_status(
                         t.clip_path.unlink(missing_ok=True)
                 record.status = "failed"
                 record.error = f"Scene {task.index + 1}/{total_clips} failed: {exc}"
+                refund_quota(db, current_user.id, "video")
                 notify_user_async(
                     current_user.id,
                     category="video_failed",

@@ -40,6 +40,17 @@ class User(Base):
         back_populates="user",
         cascade="all, delete-orphan",
     )
+    subscription = relationship(
+        "UserSubscription",
+        back_populates="user",
+        uselist=False,
+        cascade="all, delete-orphan",
+    )
+    subscription_payments = relationship(
+        "SubscriptionPayment",
+        back_populates="user",
+        cascade="all, delete-orphan",
+    )
 
 
 class BusinessProfile(Base):
@@ -138,3 +149,42 @@ class NotificationLog(Base):
     created_at = Column(DateTime(timezone=True), default=utc_now, nullable=False)
 
     user = relationship("User", back_populates="notification_logs")
+
+
+class UserSubscription(Base):
+    __tablename__ = "user_subscriptions"
+
+    id = Column(Integer, primary_key=True, index=True)
+    user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), unique=True, index=True, nullable=False)
+    plan_id = Column(String(20), default="trial", nullable=False)  # "trial" | "lite" | "growth" | "scale"
+    status = Column(String(20), default="active", nullable=False)  # "active" | "expired"
+    started_at = Column(DateTime(timezone=True), default=utc_now, nullable=False)
+    expires_at = Column(DateTime(timezone=True), nullable=False)
+
+    videos_limit = Column(Integer, default=1, nullable=False)
+    videos_used = Column(Integer, default=0, nullable=False)
+    images_limit = Column(Integer, default=2, nullable=False)
+    images_used = Column(Integer, default=0, nullable=False)
+    free_edits_per_video = Column(Integer, default=1, nullable=False)
+    ad_credit_inr = Column(Integer, default=0, nullable=False)
+
+    created_at = Column(DateTime(timezone=True), default=utc_now, nullable=False)
+    updated_at = Column(DateTime(timezone=True), default=utc_now, onupdate=utc_now, nullable=False)
+
+    user = relationship("User", back_populates="subscription")
+
+
+class SubscriptionPayment(Base):
+    __tablename__ = "subscription_payments"
+
+    id = Column(Integer, primary_key=True, index=True)
+    user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), index=True, nullable=False)
+    plan_id = Column(String(20), nullable=False)
+    plan_name = Column(String(60), nullable=False)
+    amount_inr = Column(Integer, nullable=False)
+    duration_days = Column(Integer, default=28, nullable=False)
+    invoice_code = Column(String(40), nullable=False)
+    status = Column(String(20), default="Paid", nullable=False)
+    created_at = Column(DateTime(timezone=True), default=utc_now, nullable=False)
+
+    user = relationship("User", back_populates="subscription_payments")
