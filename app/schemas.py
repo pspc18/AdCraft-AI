@@ -316,6 +316,11 @@ class TestPushResponse(BaseModel):
 
 class PlanFeaturesOut(BaseModel):
     ai_instagram_posts: bool = True
+    ai_banner_studio: bool = False
+    ai_script_studio: bool = False
+    all_templates: bool = False
+    custom_brand_theme: bool = False
+    max_video_duration_seconds: int = 8
     ai_insta_dm_replies: bool = False
     ai_whatsapp_replies: bool = False
     meta_ads: bool = False

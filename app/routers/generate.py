@@ -51,6 +51,7 @@ from app.services.gemini_service import (
 from app.services.fcm_service import notify_user_async
 from app.services.subscription_service import (
     assert_can_generate,
+    assert_feature_access,
     consume_quota,
     refund_quota,
 )
@@ -182,6 +183,12 @@ def create_ad_script(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> AdScriptGenerateResponse:
+    assert_feature_access(
+        db,
+        current_user,
+        "ai_script_studio",
+        "AI Scripting & Storyboard Studio unlocks with Lite (₹899 / 28 days) or higher.",
+    )
     profile = _get_user_profile(current_user.id, db)
     # Serve cached scripts immediately with 0 API calls and no cooldown penalty
     cached = get_cached_ad_script(profile, payload)
@@ -219,6 +226,12 @@ def refine_existing_ad_script(
     Edits an existing AI-generated video script using a natural-language user prompt
     (e.g. 'Make it punchier', 'Add 40% Off', 'Switch to Hindi').
     """
+    assert_feature_access(
+        db,
+        current_user,
+        "ai_script_studio",
+        "AI Script Prompt Editing unlocks with Lite (₹899 / 28 days) or higher.",
+    )
     profile = _get_user_profile(current_user.id, db)
     _acquire_ai_slot(current_user.id, "script_refine", 4)
     failed = False
@@ -357,7 +370,17 @@ def start_video_generation(
             message="Resuming your active AI video render (no duplicate credits used).",
         )
 
-    assert_can_generate(db, current_user, "video")
+    requested_video_dur = (
+        len([p for p in (payload.scene_prompts or []) if p and p.strip()][:4]) * 8
+        if len([p for p in (payload.scene_prompts or []) if p and p.strip()]) >= 2
+        else int(payload.duration_seconds or 8)
+    )
+    assert_can_generate(
+        db,
+        current_user,
+        "video",
+        requested_duration_seconds=requested_video_dur,
+    )
     _acquire_ai_slot(current_user.id, "video", settings.AI_VIDEO_COOLDOWN_SECONDS)
     failed = False
     try:

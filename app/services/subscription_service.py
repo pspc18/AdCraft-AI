@@ -39,6 +39,11 @@ PLAN_CATALOG: Dict[str, Dict[str, Any]] = {
         ],
         "features": {
             "ai_instagram_posts": True,
+            "ai_banner_studio": False,
+            "ai_script_studio": False,
+            "all_templates": False,
+            "custom_brand_theme": False,
+            "max_video_duration_seconds": 8,
             "ai_insta_dm_replies": False,
             "ai_whatsapp_replies": False,
             "meta_ads": False,
@@ -68,6 +73,11 @@ PLAN_CATALOG: Dict[str, Dict[str, Any]] = {
         ],
         "features": {
             "ai_instagram_posts": True,
+            "ai_banner_studio": True,
+            "ai_script_studio": True,
+            "all_templates": True,
+            "custom_brand_theme": True,
+            "max_video_duration_seconds": 16,
             "ai_insta_dm_replies": False,
             "ai_whatsapp_replies": False,
             "meta_ads": False,
@@ -99,6 +109,11 @@ PLAN_CATALOG: Dict[str, Dict[str, Any]] = {
         ],
         "features": {
             "ai_instagram_posts": True,
+            "ai_banner_studio": True,
+            "ai_script_studio": True,
+            "all_templates": True,
+            "custom_brand_theme": True,
+            "max_video_duration_seconds": 24,
             "ai_insta_dm_replies": True,
             "ai_whatsapp_replies": False,
             "meta_ads": False,
@@ -131,6 +146,11 @@ PLAN_CATALOG: Dict[str, Dict[str, Any]] = {
         ],
         "features": {
             "ai_instagram_posts": True,
+            "ai_banner_studio": True,
+            "ai_script_studio": True,
+            "all_templates": True,
+            "custom_brand_theme": True,
+            "max_video_duration_seconds": 24,
             "ai_insta_dm_replies": True,
             "ai_whatsapp_replies": True,
             "meta_ads": True,
@@ -297,10 +317,37 @@ def build_subscription_status(db: Session, user: User) -> SubscriptionStatusResp
     )
 
 
-def assert_can_generate(db: Session, user: User, kind: Literal["video", "image"]) -> UserSubscription:
+def assert_feature_access(
+    db: Session,
+    user: User,
+    feature_key: str,
+    upgrade_hint: str,
+) -> UserSubscription:
+    sub = get_or_create_subscription(db, user)
+    now = datetime.now(timezone.utc)
+    if now >= _aware_utc(sub.expires_at) or sub.status == "expired":
+        raise HTTPException(
+            status_code=status.HTTP_402_PAYMENT_REQUIRED,
+            detail="Your 7-day free trial / plan has expired. Upgrade to continue.",
+        )
+    cfg = PLAN_CATALOG.get(sub.plan_id, PLAN_CATALOG["trial"])
+    if not cfg["features"].get(feature_key, False):
+        raise HTTPException(
+            status_code=status.HTTP_402_PAYMENT_REQUIRED,
+            detail=upgrade_hint,
+        )
+    return sub
+
+
+def assert_can_generate(
+    db: Session,
+    user: User,
+    kind: Literal["video", "image"],
+    requested_duration_seconds: int = 8,
+) -> UserSubscription:
     """
-    Server-side enforcement of 7-day trial expiry & per-plan AI Video / AI Poster quotas.
-    Raises HTTP 402 Payment Required with clear reason when expired or quota exhausted.
+    Server-side enforcement of 7-day trial expiry, max video duration, & per-plan AI Video / AI Poster quotas.
+    Raises HTTP 402 Payment Required with clear reason when expired, locked, or quota exhausted.
     """
     sub = get_or_create_subscription(db, user)
     now = datetime.now(timezone.utc)
@@ -315,18 +362,26 @@ def assert_can_generate(db: Session, user: User, kind: Literal["video", "image"]
             detail="Your 28-day plan has expired. Renew or upgrade your plan to continue generating.",
         )
 
-    if kind == "video" and sub.videos_used >= sub.videos_limit:
-        plan_name = PLAN_CATALOG.get(sub.plan_id, PLAN_CATALOG["trial"])["name"]
-        raise HTTPException(
-            status_code=status.HTTP_402_PAYMENT_REQUIRED,
-            detail=f"You have used all {sub.videos_limit} AI Video{'s' if sub.videos_limit != 1 else ''} included in your {plan_name}. Upgrade your plan to unlock more AI Videos!",
-        )
+    cfg = PLAN_CATALOG.get(sub.plan_id, PLAN_CATALOG["trial"])
+
+    if kind == "video":
+        max_dur = int(cfg["features"].get("max_video_duration_seconds", 8))
+        if requested_duration_seconds > max_dur:
+            req_plan = "Growth (₹2,100)" if requested_duration_seconds > 16 else "Lite (₹899)"
+            raise HTTPException(
+                status_code=status.HTTP_402_PAYMENT_REQUIRED,
+                detail=f"{requested_duration_seconds}s multi-scene videos require the {req_plan} plan (your {cfg['name']} supports up to {max_dur}s).",
+            )
+        if sub.videos_used >= sub.videos_limit:
+            raise HTTPException(
+                status_code=status.HTTP_402_PAYMENT_REQUIRED,
+                detail=f"You have used all {sub.videos_limit} AI Video{'s' if sub.videos_limit != 1 else ''} included in your {cfg['name']}. Upgrade your plan to unlock more AI Videos!",
+            )
 
     if kind == "image" and sub.images_used >= sub.images_limit:
-        plan_name = PLAN_CATALOG.get(sub.plan_id, PLAN_CATALOG["trial"])["name"]
         raise HTTPException(
             status_code=status.HTTP_402_PAYMENT_REQUIRED,
-            detail=f"You have used all {sub.images_limit} AI Poster/Image{'s' if sub.images_limit != 1 else ''} included in your {plan_name}. Upgrade your plan to unlock up to 128 AI Images!",
+            detail=f"You have used all {sub.images_limit} AI Poster/Image{'s' if sub.images_limit != 1 else ''} included in your {cfg['name']}. Upgrade your plan to unlock up to 128 AI Images!",
         )
 
     return sub
