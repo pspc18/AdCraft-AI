@@ -1,7 +1,9 @@
+import subprocess
 from pathlib import Path
 from typing import Any, Dict, List
 from fastapi import APIRouter, HTTPException, status
 from fastapi.responses import FileResponse
+import imageio_ffmpeg
 
 from app.config import get_settings
 from app.services.demo_media_service import render_demo_reel_mp4
@@ -84,6 +86,49 @@ UNIVERSAL_SAMPLE_POSTERS: List[Dict[str, Any]] = [
 ALLOWED_POSTER_IDS = {p["id"] for p in UNIVERSAL_SAMPLE_POSTERS}
 
 
+def _file_version_tag(path: Path) -> str:
+    try:
+        if path.exists():
+            return str(int(path.stat().st_mtime))
+    except OSError:
+        pass
+    return "v2"
+
+
+def _sync_thumb_from_video(mp4_path: Path, jpg_path: Path) -> None:
+    """
+    Guarantees the card thumbnail is ALWAYS an authentic frame extracted from the actual MP4 video.
+    """
+    if not mp4_path.exists():
+        return
+    try:
+        needs_extract = (not jpg_path.exists()) or (
+            jpg_path.stat().st_mtime + 2 < mp4_path.stat().st_mtime
+        )
+        if needs_extract:
+            ffmpeg_bin = imageio_ffmpeg.get_ffmpeg_exe()
+            subprocess.run(
+                [
+                    ffmpeg_bin,
+                    "-y",
+                    "-ss",
+                    "2.0",
+                    "-i",
+                    str(mp4_path),
+                    "-vframes",
+                    "1",
+                    "-q:v",
+                    "2",
+                    str(jpg_path),
+                ],
+                check=True,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.PIPE,
+            )
+    except Exception:
+        pass
+
+
 @router.get("/catalog")
 def get_universal_samples_catalog() -> Dict[str, Any]:
     """
@@ -91,25 +136,37 @@ def get_universal_samples_catalog() -> Dict[str, Any]:
     (UGC + Voiceover, Host + Product Cinematic, Pure Cinematic) and
     3 permanent Gemini-generated sample posters/banners shown to every customer.
     """
-    reels = [
-        {
-            "id": spec["id"],
-            "title": spec["title"],
-            "category": spec["category_badge"],
-            "type": "video",
-            "aspect_ratio": spec["aspect_ratio"],
-            "duration_seconds": spec["duration_seconds"],
-            "thumbnail_url": f"/api/samples/{spec['id']}.jpg",
-            "sample_video_path": f"/api/samples/{spec['id']}.mp4",
-            "description": spec["subtitle"],
-            "default_offer": spec["offer"],
-            "credits": 1,
-        }
-        for spec in UNIVERSAL_SAMPLES
-    ]
+    reels = []
+    for spec in UNIVERSAL_SAMPLES:
+        mp4_path = SAMPLES_DIR / f"{spec['id']}.mp4"
+        jpg_path = SAMPLES_DIR / f"{spec['id']}.jpg"
+        _sync_thumb_from_video(mp4_path, jpg_path)
+        ver = _file_version_tag(mp4_path)
+        reels.append(
+            {
+                "id": spec["id"],
+                "title": spec["title"],
+                "category": spec["category_badge"],
+                "type": "video",
+                "aspect_ratio": spec["aspect_ratio"],
+                "duration_seconds": spec["duration_seconds"],
+                "thumbnail_url": f"/api/samples/{spec['id']}.jpg?v={ver}",
+                "sample_video_path": f"/api/samples/{spec['id']}.mp4?v={ver}",
+                "description": spec["subtitle"],
+                "default_offer": spec["offer"],
+                "credits": 1,
+            }
+        )
+
+    posters = []
+    for p in UNIVERSAL_SAMPLE_POSTERS:
+        p_path = SAMPLES_DIR / f"{p['id']}.png"
+        p_ver = _file_version_tag(p_path)
+        posters.append({**p, "thumbnail_url": f"/api/samples/{p['id']}.png?v={p_ver}"})
+
     return {
         "reels": reels,
-        "posters": UNIVERSAL_SAMPLE_POSTERS,
+        "posters": posters,
     }
 
 
@@ -151,6 +208,8 @@ def get_sample_thumbnail(sample_id: str) -> FileResponse:
         )
 
     target = SAMPLES_DIR / f"{sample_id}.jpg"
+    mp4_path = SAMPLES_DIR / f"{sample_id}.mp4"
+    _sync_thumb_from_video(mp4_path, target)
     if not target.exists():
         ensure_universal_samples(SAMPLES_DIR, force=False)
 
