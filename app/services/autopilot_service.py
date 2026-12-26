@@ -60,7 +60,7 @@ from app.services.subscription_service import (
     get_or_create_subscription,
     refund_quota,
 )
-from app.services.video_postprocess import postprocess_reel_with_ffmpeg
+from app.services.video_postprocess import _resolve_ffmpeg_exe, postprocess_reel_with_ffmpeg
 
 logger = logging.getLogger(__name__)
 settings = get_settings()
@@ -376,8 +376,9 @@ def _build_campaign_topics(profile: Optional[BusinessProfile]) -> List[Tuple[str
 
 def _extract_video_thumbnail(video_path: Path, thumb_path: Path) -> bool:
     try:
+        ffmpeg_exe = _resolve_ffmpeg_exe()
         cmd = [
-            "ffmpeg",
+            ffmpeg_exe,
             "-y",
             "-ss",
             "00:00:01.0",
@@ -961,9 +962,10 @@ def start_autopilot_background_scheduler() -> None:
         _SCHEDULER_STARTED = True
 
     def _loop() -> None:
-        logger.info("[AutoPilot] Just-In-Time background scheduler started (60s interval).")
+        logger.info("[AutoPilot] Just-In-Time background scheduler started (30s interval).")
+        time.sleep(10)
         while True:
-            time.sleep(60)
             process_due_autopilot_jobs()
+            time.sleep(30)
 
     threading.Thread(target=_loop, daemon=True, name="autopilot-scheduler").start()
