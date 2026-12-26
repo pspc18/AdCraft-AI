@@ -5,7 +5,8 @@ from fastapi.middleware.cors import CORSMiddleware
 from app.config import get_settings
 from app.database import Base, engine
 from app import models as _models  # noqa: F401 - ensure all SQLAlchemy tables register
-from app.routers import auth, business, generate, instagram, legal, notifications, samples, subscription
+from app.routers import auth, autopilot, business, generate, instagram, legal, notifications, samples, subscription
+from app.services.autopilot_service import start_autopilot_background_scheduler
 
 logging.basicConfig(
     level=logging.INFO,
@@ -39,6 +40,12 @@ app.include_router(samples.router, prefix=settings.API_V1_PREFIX)
 app.include_router(instagram.router, prefix=settings.API_V1_PREFIX)
 app.include_router(notifications.router, prefix=settings.API_V1_PREFIX)
 app.include_router(subscription.router, prefix=settings.API_V1_PREFIX)
+app.include_router(autopilot.router, prefix=settings.API_V1_PREFIX)
+
+
+@app.on_event("startup")
+def on_startup_services() -> None:
+    start_autopilot_background_scheduler()
 
 
 @app.get("/health", tags=["Health"])

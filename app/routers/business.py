@@ -1,3 +1,4 @@
+import json
 from pathlib import Path
 from fastapi import APIRouter, Depends, File, HTTPException, UploadFile, status
 from fastapi.responses import FileResponse
@@ -6,7 +7,7 @@ from sqlalchemy.orm import Session
 from app.config import get_settings
 from app.database import get_db
 from app.dependencies import get_current_user
-from app.models import BusinessProfile, User
+from app.models import BusinessProfile, NotificationLog, User
 from app.schemas import (
     BusinessProfileIn,
     BusinessProfileOut,
@@ -103,6 +104,20 @@ def upsert_business_profile(
             data={"screen": "PosterGenerator"},
             channel_id="adcraft_default",
         )
+    else:
+        db.add(
+            NotificationLog(
+                user_id=current_user.id,
+                channel="in_app",
+                category="brand_updated",
+                title="🎨 Brand Profile Updated",
+                body=f"{profile.business_name} ({profile.industry_category}) colors, language ({profile.default_language}) & identity saved.",
+                data_json=json.dumps({"screen": "Profile"}),
+                status="sent",
+                is_read=False,
+            )
+        )
+        db.commit()
 
     return _profile_to_out(profile)
 
@@ -222,7 +237,33 @@ def ai_daily_poster_ideas(
         store_address=payload.store_address or (profile.store_address if profile else ""),
     )
     try:
-        return generate_daily_poster_ideas(current_user.id, enriched)
+        res = generate_daily_poster_ideas(current_user.id, enriched)
+        # Log once per date_key in Workflow Notification Logs
+        date_marker = f'"date_key": "{enriched.date_key}"'
+        already_logged = (
+            db.query(NotificationLog)
+            .filter(
+                NotificationLog.user_id == current_user.id,
+                NotificationLog.category == "daily_ideas",
+                NotificationLog.data_json.contains(date_marker),
+            )
+            .first()
+        )
+        if already_logged is None:
+            db.add(
+                NotificationLog(
+                    user_id=current_user.id,
+                    channel="in_app",
+                    category="daily_ideas",
+                    title="💡 3 Fresh AI Poster Ideas Unlocked!",
+                    body=f"Today's competitor-researched poster ideas for {enriched.business_name} are ready in Poster Studio.",
+                    data_json=json.dumps({"screen": "PosterGenerator", "date_key": enriched.date_key}),
+                    status="sent",
+                    is_read=False,
+                )
+            )
+            db.commit()
+        return res
     except Exception as exc:
         raise HTTPException(
             status_code=status.HTTP_502_BAD_GATEWAY,

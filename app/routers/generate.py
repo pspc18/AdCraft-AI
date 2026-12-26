@@ -3,6 +3,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from threading import Lock
 from typing import Any, Dict, List, Optional, Set, Tuple
+import json
 import logging
 import time
 import uuid
@@ -14,7 +15,7 @@ from sqlalchemy.orm import Session
 from app.config import get_settings
 from app.database import get_db
 from app.dependencies import get_current_user
-from app.models import BusinessProfile, User
+from app.models import BusinessProfile, NotificationLog, User
 from app.schemas import (
     AdScriptGenerateRequest,
     AdScriptGenerateResponse,
@@ -306,6 +307,24 @@ def generate_banner(
         _release_ai_slot(current_user.id, "banner", failed=failed)
 
     consume_quota(db, current_user, "image")
+
+    media_label = "Banner" if payload.aspect_ratio == "16:9" else "Poster"
+    try:
+        db.add(
+            NotificationLog(
+                user_id=current_user.id,
+                channel="in_app",
+                category="poster_ready",
+                title=f"🖼️ AI {media_label} Created!",
+                body=f"'{payload.campaign_title}' ({payload.aspect_ratio}) generated and saved to your Creations vault.",
+                data_json=json.dumps({"screen": "MyCreations", "aspect_ratio": payload.aspect_ratio}),
+                status="sent",
+                is_read=False,
+            )
+        )
+        db.commit()
+    except Exception:
+        db.rollback()
 
     return Response(
         content=image_bytes,

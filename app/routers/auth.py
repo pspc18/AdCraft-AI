@@ -234,6 +234,25 @@ def verify_otp(payload: VerifyOtpRequest, db: Session = Depends(get_db)) -> Auth
     else:
         db.commit()
 
+    masked_last4 = payload.phone[-4:] if len(payload.phone) >= 4 else payload.phone
+    db.add(
+        NotificationLog(
+            user_id=user.id,
+            channel="whatsapp" if is_whatsapp_configured() else "in_app",
+            category="account_login",
+            title="🎉 Welcome to AdCraft AI Studio!" if is_new_user else "🔐 Signed In Successfully",
+            body=(
+                f"Your new studio account (+91 ••••••{masked_last4}) is ready with a 7-Day Free Trial (1 AI Video + 2 Posters)."
+                if is_new_user
+                else f"Verified login on +91 ••••••{masked_last4} via WhatsApp OTP."
+            ),
+            data_json=json.dumps({"screen": "Home", "is_new_user": is_new_user}),
+            status="sent",
+            is_read=False,
+        )
+    )
+    db.commit()
+
     token = create_access_token(user_id=user.id, phone=user.phone)
     return AuthResponse(
         access_token=token,

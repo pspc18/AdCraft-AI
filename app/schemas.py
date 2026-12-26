@@ -386,3 +386,43 @@ class SubscriptionStatusResponse(BaseModel):
 
 class SelectPlanRequest(BaseModel):
     plan_id: Literal["lite", "growth", "scale"]
+
+
+# --- Auto-Pilot & Automated Scheduling Schemas ---
+
+class AutoPilotSettingsIn(BaseModel):
+    enabled: bool = False
+    auto_video_enabled: bool = True
+    auto_poster_enabled: bool = True
+    auto_banner_enabled: bool = False
+    auto_instagram_post: bool = True
+    schedule_mode: Literal["auto", "custom"] = "auto"
+    preferred_date: str = Field(default="", max_length=20)
+    preferred_time: str = Field(default="19:00", max_length=10)
+    repeat_cadence: Literal["smart", "daily", "alternate_days", "weekly"] = "smart"
+    timezone_name: str = Field(default="Asia/Kolkata", max_length=40)
+
+
+class ScheduledAutoPostOut(BaseModel):
+    id: int
+    media_type: str
+    aspect_ratio: str
+    campaign_title: str
+    offer_text: str
+    scheduled_for: datetime
+    status: str
+    instagram_media_id: Optional[str] = None
+    instagram_permalink: Optional[str] = None
+    error_message: Optional[str] = None
+    executed_at: Optional[datetime] = None
+
+
+class AutoPilotOverviewResponse(BaseModel):
+    settings: AutoPilotSettingsIn
+    instagram_connected: bool
+    instagram_username: Optional[str] = None
+    plan_name: str
+    videos_remaining: int
+    images_remaining: int
+    schedule: List[ScheduledAutoPostOut]
+    message: Optional[str] = None

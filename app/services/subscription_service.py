@@ -6,7 +6,7 @@ from typing import Any, Dict, List, Literal
 from fastapi import HTTPException, status
 from sqlalchemy.orm import Session
 
-from app.models import SubscriptionPayment, User, UserSubscription
+from app.models import NotificationLog, SubscriptionPayment, User, UserSubscription
 from app.schemas import (
     PlanCatalogItemOut,
     PlanFeaturesOut,
@@ -268,6 +268,39 @@ def build_subscription_status(db: Session, user: User) -> SubscriptionStatusResp
 
     videos_remaining = max(0, sub.videos_limit - sub.videos_used)
     images_remaining = max(0, sub.images_limit - sub.images_used)
+
+    # Deduplicated daily Plan / Trial Expiring Soon notification trigger
+    if is_expired or days_remaining <= 2:
+        cutoff = now - timedelta(hours=24)
+        recent_expiry_log = (
+            db.query(NotificationLog)
+            .filter(
+                NotificationLog.user_id == user.id,
+                NotificationLog.category == "plan_expiring",
+                NotificationLog.created_at >= cutoff,
+            )
+            .first()
+        )
+        if recent_expiry_log is None:
+            if is_expired:
+                exp_title = (
+                    "🔒 7-Day Free Trial Ended"
+                    if cfg["id"] == "trial"
+                    else f"🔒 {cfg['name']} Plan Expired"
+                )
+                exp_body = "Upgrade to Lite (₹899), Growth (₹2,100), or Scale (₹6,700) to unlock AI Videos, Posters & Auto-Pilot."
+            else:
+                day_txt = "1 day" if days_remaining == 1 else f"{days_remaining} days"
+                exp_title = f"⏳ {cfg['name']} Expiring in {day_txt}"
+                exp_body = f"Only {day_txt} left on your {cfg['name']}. Renew early to keep AI Auto-Pilot & Instagram posting uninterrupted."
+            notify_user_async(
+                user.id,
+                category="plan_expiring",
+                title=exp_title,
+                body=exp_body,
+                data={"screen": "Subscription", "plan_id": cfg["id"], "is_expired": is_expired},
+                channel_id="adcraft_default",
+            )
 
     payments_rows = (
         db.query(SubscriptionPayment)

@@ -51,6 +51,17 @@ class User(Base):
         back_populates="user",
         cascade="all, delete-orphan",
     )
+    autopilot_settings = relationship(
+        "AutoPilotSettings",
+        back_populates="user",
+        uselist=False,
+        cascade="all, delete-orphan",
+    )
+    scheduled_autoposts = relationship(
+        "ScheduledAutoPost",
+        back_populates="user",
+        cascade="all, delete-orphan",
+    )
 
 
 class BusinessProfile(Base):
@@ -188,3 +199,48 @@ class SubscriptionPayment(Base):
     created_at = Column(DateTime(timezone=True), default=utc_now, nullable=False)
 
     user = relationship("User", back_populates="subscription_payments")
+
+
+class AutoPilotSettings(Base):
+    __tablename__ = "autopilot_settings"
+
+    id = Column(Integer, primary_key=True, index=True)
+    user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), unique=True, index=True, nullable=False)
+    enabled = Column(Boolean, default=False, nullable=False)
+    auto_video_enabled = Column(Boolean, default=True, nullable=False)
+    auto_poster_enabled = Column(Boolean, default=True, nullable=False)
+    auto_banner_enabled = Column(Boolean, default=False, nullable=False)
+    auto_instagram_post = Column(Boolean, default=True, nullable=False)
+
+    schedule_mode = Column(String(20), default="auto", nullable=False)  # "auto" | "custom"
+    preferred_date = Column(String(20), default="", nullable=False)  # "YYYY-MM-DD"
+    preferred_time = Column(String(10), default="19:00", nullable=False)  # "HH:MM" (IST)
+    repeat_cadence = Column(String(20), default="smart", nullable=False)  # "smart" | "daily" | "alternate_days" | "weekly"
+    timezone_name = Column(String(40), default="Asia/Kolkata", nullable=False)
+
+    last_run_at = Column(DateTime(timezone=True), nullable=True)
+    created_at = Column(DateTime(timezone=True), default=utc_now, nullable=False)
+    updated_at = Column(DateTime(timezone=True), default=utc_now, onupdate=utc_now, nullable=False)
+
+    user = relationship("User", back_populates="autopilot_settings")
+
+
+class ScheduledAutoPost(Base):
+    __tablename__ = "scheduled_autoposts"
+
+    id = Column(Integer, primary_key=True, index=True)
+    user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), index=True, nullable=False)
+    media_type = Column(String(20), nullable=False)  # "video" | "poster" | "banner"
+    aspect_ratio = Column(String(10), default="9:16", nullable=False)
+    campaign_title = Column(String(160), nullable=False)
+    offer_text = Column(String(200), default="", nullable=False)
+    caption = Column(Text, default="", nullable=False)
+    scheduled_for = Column(DateTime(timezone=True), index=True, nullable=False)
+    status = Column(String(25), default="scheduled", nullable=False)  # scheduled|generating|posted|generated_only|failed|cancelled
+    instagram_media_id = Column(String(80), nullable=True)
+    instagram_permalink = Column(String(400), nullable=True)
+    error_message = Column(Text, nullable=True)
+    executed_at = Column(DateTime(timezone=True), nullable=True)
+    created_at = Column(DateTime(timezone=True), default=utc_now, nullable=False)
+
+    user = relationship("User", back_populates="scheduled_autoposts")

@@ -110,30 +110,34 @@ def unregister_push_token(
 
 @router.get("/history", response_model=NotificationsListResponse)
 def list_notifications(
-    limit: int = Query(default=30, ge=1, le=100),
+    limit: int = Query(default=60, ge=1, le=150),
+    category_group: Optional[str] = Query(default=None),
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> NotificationsListResponse:
     """
-    Returns the signed-in user's real push notification inbox & unread count.
-    Excludes internal WhatsApp OTP logs from the bell inbox.
+    Returns the signed-in user's full workflow Notification Logs & unread count,
+    covering Login/OTP, Onboarding, Brand updates, Plan Subscribed/Expiring,
+    AI Video/Poster/Banner ready, Instagram Connected/Published, Auto-Pilot, & Daily Ideas.
     """
-    rows = (
-        db.query(NotificationLog)
-        .filter(
-            NotificationLog.user_id == current_user.id,
-            NotificationLog.category != "otp_login",
-        )
-        .order_by(NotificationLog.created_at.desc())
-        .limit(limit)
-        .all()
-    )
+    group_map: Dict[str, List[str]] = {
+        "autopilot": ["autopilot_scheduled", "autopilot_posted", "autopilot_failed"],
+        "instagram": ["instagram_connected", "instagram_published"],
+        "studio": ["video_ready", "video_failed", "poster_ready", "daily_ideas"],
+        "plans": ["plan_activated", "plan_expiring"],
+        "account": ["account_login", "otp_login", "brand_ready", "brand_updated", "test_push"],
+    }
+
+    q = db.query(NotificationLog).filter(NotificationLog.user_id == current_user.id)
+    if category_group and category_group.lower() in group_map:
+        q = q.filter(NotificationLog.category.in_(group_map[category_group.lower()]))
+
+    rows = q.order_by(NotificationLog.created_at.desc()).limit(limit).all()
 
     unread_count = (
         db.query(NotificationLog)
         .filter(
             NotificationLog.user_id == current_user.id,
-            NotificationLog.category != "otp_login",
             NotificationLog.is_read.is_(False),
         )
         .count()

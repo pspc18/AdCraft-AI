@@ -364,6 +364,14 @@ def instagram_oauth_callback(
     db.commit()
 
     handle = f"@{info['username']}" if info.get("username") else info["ig_user_id"]
+    notify_user_async(
+        user_id,
+        category="instagram_connected",
+        title="🔗 Instagram Connected!",
+        body=f"{handle} is now linked for 1-tap Reels/Poster publishing & AI Auto-Pilot.",
+        data={"screen": "Profile", "username": info.get("username") or ""},
+        channel_id="instagram_publish",
+    )
     return _build_app_return_html(
         return_url,
         True,
@@ -419,6 +427,16 @@ def connect_instagram_account(
 
     db.commit()
     db.refresh(conn)
+
+    handle = f"@{conn.username}" if conn.username else conn.ig_user_id
+    notify_user_async(
+        current_user.id,
+        category="instagram_connected",
+        title="🔗 Instagram Connected!",
+        body=f"{handle} is now linked for 1-tap Reels/Poster publishing & AI Auto-Pilot.",
+        data={"screen": "Profile", "username": conn.username or ""},
+        channel_id="instagram_publish",
+    )
 
     return InstagramStatusResponse(
         connected=True,
