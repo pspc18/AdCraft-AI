@@ -35,6 +35,7 @@ from app.models import (
     User,
 )
 from app.schemas import (
+    AdScriptGenerateRequest,
     AutoPilotOverviewResponse,
     AutoPilotSettingsIn,
     BannerGenerateRequest,
@@ -47,6 +48,7 @@ from app.services.gemini_service import (
     build_banner_prompt,
     build_video_prompt_and_script,
     download_veo_video_to_temp,
+    generate_ad_script,
     generate_banner_bytes,
     poll_omni_video_job,
     poll_veo_video_operation,
@@ -417,6 +419,78 @@ def _resolve_public_https_base() -> str:
     return ""
 
 
+def _render_linked_24s_clips(
+    scene_prompts: List[str],
+    clip_paths: List[Path],
+    job: ScheduledAutoPost,
+    db: Session,
+) -> None:
+    """
+    Renders 3 linked 8-second vertical 9:16 commercial scenes (24s total) in parallel
+    using Google Veo 3.1 Fast (with Omni fallback if Veo fails to launch), polling all 3
+    cleanly with live progress updates until all 3 MP4 clips are downloaded on disk!
+    """
+    tasks = []
+    for idx, prompt in enumerate(scene_prompts):
+        if idx > 0:
+            time.sleep(0.5)
+        try:
+            op, mdl = start_veo_video_job(
+                visual_prompt=prompt,
+                duration_seconds=8,
+                generate_audio=True,
+            )
+            tasks.append({"idx": idx, "provider": "veo", "op": op, "model": mdl, "done": False, "path": clip_paths[idx]})
+        except Exception as veo_exc:
+            logger.warning("[AutoPilot] Veo launch failed for scene %d (%s); falling back to Omni.", idx + 1, veo_exc)
+            inter_id, mdl = start_omni_video_job(
+                visual_prompt=prompt,
+                aspect_ratio="9:16",
+                duration_seconds=8,
+                resolution=settings.VEO_RESOLUTION,
+            )
+            tasks.append({"idx": idx, "provider": "omni", "op": inter_id, "model": mdl, "done": False, "path": clip_paths[idx]})
+
+    start_ts = time.time()
+    deadline = start_ts + 420  # 7 min max across all 3 parallel 8s clips
+    total = len(tasks)
+    job.error_message = f"Step 2/4: Rendering 24s Video (0/{total} scenes ready)..."
+    db.commit()
+
+    while time.time() < deadline:
+        time.sleep(8)
+        done_count = 0
+        for t in tasks:
+            if t["done"]:
+                done_count += 1
+                continue
+            if t["provider"] == "veo":
+                t["op"] = poll_veo_video_operation(t["op"])
+                if getattr(t["op"], "done", False):
+                    if getattr(t["op"], "error", None):
+                        raise RuntimeError(f"Scene {t['idx'] + 1} ({t['model']}) error: {t['op'].error}")
+                    download_veo_video_to_temp(t["op"], str(t["path"]))
+                    t["done"] = True
+                    done_count += 1
+            else:
+                inter = poll_omni_video_job(str(t["op"]))
+                st = getattr(inter, "status", "in_progress")
+                if st == "completed":
+                    save_omni_video_to_temp(inter, str(t["path"]))
+                    t["done"] = True
+                    done_count += 1
+                elif st not in ("in_progress", "requires_action"):
+                    raise RuntimeError(f"Scene {t['idx'] + 1} ({t['model']}) failed with status: {st}")
+
+        elapsed = int(time.time() - start_ts)
+        if done_count == total:
+            return
+        job.error_message = f"Step 2/4: Rendering 24s Video ({done_count}/{total} scenes ready • {elapsed}s)..."
+        db.commit()
+
+    raise TimeoutError(f"24s Auto-Pilot video render timed out ({sum(1 for t in tasks if t['done'])}/{total} scenes done).")
+
+
 def _extract_video_thumbnail(video_path: Path, thumb_path: Path) -> bool:
     try:
         ffmpeg_exe = _resolve_ffmpeg_exe()
@@ -729,117 +803,85 @@ def execute_autopilot_job_by_id(job_id: int) -> None:
 
         if job.media_type == "video":
             if has_existing_media and existing_media is not None:
-                # Already generated on a prior attempt — skip Gemini & retry Instagram publish directly!
+                # Already generated on a prior attempt — skip AI & retry Instagram publish directly!
                 final_mp4 = existing_media
-                logger.info("[AutoPilot] Reusing existing video %s for job %s", final_mp4.name, job.id)
+                logger.info("[AutoPilot] Reusing existing 24s video %s for job %s", final_mp4.name, job.id)
             else:
-                brand_extra = (
-                    f"Tailored specifically for {profile.business_name} ({profile.industry_category}), "
-                    f"brand tone: {profile.brand_tone}, target audience: {profile.target_audience}, "
-                    f"brand colors: {profile.primary_color} & {profile.secondary_color}."
-                    if profile
-                    else "High-converting commercial Reel tailored to business."
-                )
-                vid_req = VideoGenerateRequest(
+                # Step 1/4: Deep Business Analysis + 24s (3x8s) Commercial Storyboard Script
+                job.error_message = "Step 1/4: AI analyzing business type & writing 24s ad script..."
+                db.commit()
+
+                video_styles = ["ugc_voiceover", "presenter_product", "pure_cinematic"]
+                chosen_style = video_styles[(cfg_row.video_run_index or 0) % len(video_styles)]
+                biz_name = profile.business_name if profile else "Your Brand"
+                biz_cat = profile.industry_category if profile else "Business"
+
+                script_req = AdScriptGenerateRequest(
                     campaign_title=job.campaign_title,
                     offer_text=job.offer_text or job.campaign_title,
                     language=lang,
-                    aspect_ratio="9:16",
-                    duration_seconds=8,
-                    generate_audio=True,
-                    custom_instructions=f"Auto-Pilot commercial Reel. {brand_extra}",
+                    duration_seconds=24,
+                    video_style=chosen_style,  # type: ignore[arg-type]
+                    custom_instructions=(
+                        f"Create an agency-grade 24-second (3x8s linked scenes) commercial Instagram Reel "
+                        f"specifically researched for {biz_name} in the {biz_cat} industry. "
+                        "Make every scene flow seamlessly with continuous voiceover & strong brand CTA."
+                    ),
                 )
-                visual_prompt, _ = build_video_prompt_and_script(profile, vid_req)
-                final_mp4 = user_media_dir / f"ap_video_{job.id}_{token_hex}.mp4"
-                thumb_jpg = user_media_dir / f"ap_video_{job.id}_{token_hex}.jpg"
+                script_res = generate_ad_script(profile, script_req)
+                if script_res.headline:
+                    job.campaign_title = script_res.headline[:155]
+                if script_res.instagram_caption:
+                    tags_str = " ".join(script_res.hashtags[:8])
+                    job.caption = f"{script_res.instagram_caption}\n\n{tags_str}".strip()
 
-                # Smart model routing: try Omni on first attempt (if configured),
-                # automatically fall back to fast Google Veo 3.1 (~45-90s) on retry or Omni error!
-                use_omni = (
-                    settings.VEO_VIDEO_MODEL.startswith("gemini-omni")
-                    and not settings.USE_VERTEX_AI
-                    and int(getattr(job, "retry_count", 0) or 0) == 0
-                )
-
-                start_ts = time.time()
-                if use_omni:
-                    try:
-                        inter_id, model_used = start_omni_video_job(
-                            visual_prompt=visual_prompt,
+                scene_prompts = [
+                    sc.veo_clip_prompt.strip()
+                    for sc in (script_res.scenes or [])[:3]
+                    if sc.veo_clip_prompt and sc.veo_clip_prompt.strip()
+                ]
+                while len(scene_prompts) < 3:
+                    fallback_vp, _ = build_video_prompt_and_script(
+                        profile,
+                        VideoGenerateRequest(
+                            campaign_title=job.campaign_title,
+                            offer_text=job.offer_text or job.campaign_title,
+                            language=lang,
                             aspect_ratio="9:16",
                             duration_seconds=8,
-                            resolution=settings.VEO_RESOLUTION,
-                        )
-                        job.error_message = f"Step 1/3: Rendering 9:16 video via {model_used}..."
-                        db.commit()
-
-                        deadline = time.time() + 360  # 6 min max for Omni
-                        completed = False
-                        while time.time() < deadline:
-                            time.sleep(8)
-                            inter = poll_omni_video_job(inter_id)
-                            st = getattr(inter, "status", "in_progress")
-                            elapsed = int(time.time() - start_ts)
-                            if st == "completed":
-                                job.error_message = "Step 2/3: Downloading video & extracting thumbnail..."
-                                db.commit()
-                                save_omni_video_to_temp(inter, str(final_mp4))
-                                completed = True
-                                break
-                            if st not in ("in_progress", "requires_action"):
-                                raise RuntimeError(f"{model_used} returned status: {st}")
-                            job.error_message = f"Step 1/3: Rendering via {model_used} ({elapsed}s)..."
-                            db.commit()
-
-                        if not completed:
-                            raise TimeoutError(f"{model_used} timed out after 6m — retrying on Veo Fast.")
-                    except Exception as omni_exc:
-                        logger.warning("[AutoPilot] Omni video attempt failed (%s); trying Veo Fast fallback.", omni_exc)
-                        use_omni = False
-
-                if not use_omni:
-                    veo_op, model_used = start_veo_video_job(
-                        visual_prompt=visual_prompt,
-                        duration_seconds=8,
-                        generate_audio=True,
+                            generate_audio=True,
+                        ),
                     )
-                    veo_start = time.time()
-                    job.error_message = f"Step 1/3: Rendering 9:16 video via {model_used}..."
-                    db.commit()
+                    scene_prompts.append(fallback_vp)
 
-                    deadline = time.time() + 300
-                    completed = False
-                    while time.time() < deadline:
-                        time.sleep(8)
-                        veo_op = poll_veo_video_operation(veo_op)
-                        elapsed = int(time.time() - veo_start)
-                        if getattr(veo_op, "done", False):
-                            if getattr(veo_op, "error", None):
-                                raise RuntimeError(f"{model_used} error: {veo_op.error}")
-                            job.error_message = "Step 2/3: Downloading video & extracting thumbnail..."
-                            db.commit()
-                            download_veo_video_to_temp(veo_op, str(final_mp4))
-                            completed = True
-                            break
-                        job.error_message = f"Step 1/3: Rendering via {model_used} ({elapsed}s)..."
-                        db.commit()
+                # Step 2/4: Render all 3 linked 8s clips (24s total) in parallel
+                clip_paths = [
+                    settings.TEMP_VIDEOS_DIR / f"ap_clip_{job.id}_{token_hex}_s{i + 1}.mp4"
+                    for i in range(3)
+                ]
+                temp_files.extend(clip_paths)
+                _render_linked_24s_clips(scene_prompts, clip_paths, job, db)
 
-                    if not completed:
-                        raise TimeoutError(f"{model_used} video render timed out.")
+                # Step 3/4: Stitch 3x8s clips seamlessly into ONE 24s HD 9:16 Reel + extract thumbnail
+                job.error_message = "Step 3/4: Stitching 3×8s scenes into 24s HD Reel..."
+                db.commit()
 
+                final_mp4 = user_media_dir / f"ap_video24s_{job.id}_{token_hex}.mp4"
+                thumb_jpg = user_media_dir / f"ap_video24s_{job.id}_{token_hex}.jpg"
                 logo_path = Path(profile.logo_path) if profile and profile.logo_path else None
                 postprocess_reel_with_ffmpeg(
-                    clip_paths=[final_mp4],
+                    clip_paths=clip_paths,
                     output_path=final_mp4,
                     logo_path=logo_path if logo_path and logo_path.exists() else None,
                     headline_text=job.campaign_title,
                     cta_text=job.offer_text,
+                    aspect_ratio="9:16",
                 )
 
                 job.media_path = str(final_mp4)
                 if _extract_video_thumbnail(final_mp4, thumb_jpg):
                     job.thumbnail_path = str(thumb_jpg)
-                # Consume video credit ONLY AFTER file is safely generated & saved on disk!
+                # Consume video credit ONLY AFTER 24s MP4 is safely saved on disk!
                 consume_quota(db, user, "video")
                 db.commit()
                 quota_consumed_kind = None
@@ -851,7 +893,7 @@ def execute_autopilot_job_by_id(job_id: int) -> None:
             )
 
             if cfg_row.video_auto_instagram_post and ig_user_id and ig_token:
-                job.error_message = f"Step 3/3: Publishing Reel to Instagram ({ig_handle})..."
+                job.error_message = f"Step 4/4: Publishing 24s Reel to Instagram ({ig_handle})..."
                 db.commit()
                 media_id, permalink = publish_reel_resumable(
                     ig_user_id=ig_user_id,
@@ -872,8 +914,8 @@ def execute_autopilot_job_by_id(job_id: int) -> None:
                     db,
                     user.id,
                     category="autopilot_posted",
-                    title="🚀 Auto-Pilot Reel Posted on Instagram!",
-                    body=f"'{job.campaign_title}' is now LIVE on {ig_handle} Reels & Feed. Tap to view on your Dashboard!",
+                    title="🚀 Auto-Pilot 24s Reel Posted on Instagram!",
+                    body=f"'{job.campaign_title}' (24s AI Reel) is now LIVE on {ig_handle}. Tap to watch on your Dashboard!",
                     data={"screen": "Home", "autopilot_job_id": job.id, "permalink": permalink or ""},
                     channel_id="instagram_publish",
                     image=push_image_url,
@@ -894,8 +936,8 @@ def execute_autopilot_job_by_id(job_id: int) -> None:
                     db,
                     user.id,
                     category="video_ready",
-                    title="🎬 Auto-Pilot Video Ready on Dashboard!",
-                    body=f"'{job.campaign_title}' was auto-created with your branding. {vid_reason}",
+                    title="🎬 Auto-Pilot 24s Video Ready on Dashboard!",
+                    body=f"'{job.campaign_title}' (24s AI Reel) is ready on your Dashboard. {vid_reason}",
                     data={"screen": "Home", "autopilot_job_id": job.id},
                     channel_id="video_renders",
                     image=push_image_url,
@@ -906,22 +948,57 @@ def execute_autopilot_job_by_id(job_id: int) -> None:
                 final_png = existing_media
                 logger.info("[AutoPilot] Reusing existing image %s for job %s", final_png.name, job.id)
             else:
+                job.error_message = f"Step 1/3: AI analyzing {profile.industry_category if profile else 'business'} & crafting detailed {job.media_type} prompt..."
+                db.commit()
+
                 target_ratio = (
                     job.aspect_ratio
                     if job.aspect_ratio in ("4:5", "9:16", "1:1", "16:9")
                     else "4:5"
                 )
+                biz_name = profile.business_name if profile else "Your Brand"
+                biz_cat = profile.industry_category if profile else "Business"
+                biz_aud = profile.target_audience if profile else "Customers"
+                biz_tone = profile.brand_tone if profile else "Luxury Modern"
+
+                # Enrich caption + creative direction via AI business analysis
+                try:
+                    brief_res = generate_ad_script(
+                        profile,
+                        AdScriptGenerateRequest(
+                            campaign_title=job.campaign_title,
+                            offer_text=job.offer_text or job.campaign_title,
+                            language=lang,
+                            duration_seconds=8,
+                            custom_instructions=(
+                                f"Craft a competitor-beating high-converting {job.media_type} campaign angle, "
+                                f"punchy headline & Instagram caption specifically for {biz_name} ({biz_cat})."
+                            ),
+                        ),
+                    )
+                    if brief_res.headline:
+                        job.campaign_title = brief_res.headline[:155]
+                    if brief_res.instagram_caption:
+                        tags_str = " ".join(brief_res.hashtags[:8])
+                        job.caption = f"{brief_res.instagram_caption}\n\n{tags_str}".strip()
+                except Exception:
+                    pass
+
                 banner_req = BannerGenerateRequest(
                     campaign_title=job.campaign_title,
                     offer_text=job.offer_text or job.campaign_title,
                     language=lang,
                     aspect_ratio=target_ratio,
                     custom_instructions=(
-                        f"Auto-Pilot luxury promotional {job.media_type} tailored to "
-                        f"{profile.business_name if profile else 'business'} ({profile.industry_category if profile else 'General'})."
+                        f"Deeply understand {biz_name} in the {biz_cat} industry targeting {biz_aud} with a {biz_tone} brand identity. "
+                        f"Create a hyper-detailed, luxury agency-grade commercial {job.media_type} with realistic studio lighting, "
+                        f"crisp typography, strong value proposition, and clean single contact footer."
                     ),
                 )
                 prompt = build_banner_prompt(profile, banner_req)
+                job.error_message = f"Step 2/3: Generating detailed 4K {job.media_type}..."
+                db.commit()
+
                 img_bytes, _ = generate_banner_bytes(prompt=prompt, aspect_ratio=banner_req.aspect_ratio)
 
                 final_png = user_media_dir / f"ap_{job.media_type}_{job.id}_{token_hex}.png"
@@ -940,6 +1017,8 @@ def execute_autopilot_job_by_id(job_id: int) -> None:
             )
 
             if cfg_row.image_auto_instagram_post and ig_user_id and ig_token:
+                job.error_message = f"Step 3/3: Publishing {job.media_type} to Instagram ({ig_handle})..."
+                db.commit()
                 jpg_path = settings.TEMP_IG_DIR / f"ap_{token_hex}.jpg"
                 temp_files.append(jpg_path)
                 convert_to_instagram_jpeg(final_png, jpg_path)
