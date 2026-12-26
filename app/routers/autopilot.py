@@ -80,27 +80,46 @@ def save_autopilot_settings(
 
     # Compute just-in-time next run timestamps (zero pre-created tasks!)
     sync_autopilot_next_runs(db, current_user, row)
+    overview = build_autopilot_overview(db, current_user)
 
     if row.enabled:
-        v_desc = (
-            "Smart Auto"
-            if row.video_schedule_mode == "auto"
-            else f"{row.video_preferred_date} at {row.video_preferred_time}"
-        )
-        i_desc = (
-            "Smart Auto"
-            if row.image_schedule_mode == "auto"
-            else f"{row.image_preferred_date} at {row.image_preferred_time}"
-        )
-        notify_user_async(
-            current_user.id,
-            category="autopilot_scheduled",
-            title="🤖 AI Auto-Pilot Activated!",
-            body=f"Your brand ads will auto-create on time (Videos: {v_desc} • Images: {i_desc}) & show on your Dashboard.",
-            data={"screen": "Home"},
-            channel_id="adcraft_default",
-        )
-        msg = "AI Auto-Pilot is ON! Creatives will be generated & posted right on your selected date & time."
+        warnings = []
+        if row.auto_video_enabled and overview.videos_remaining <= 0:
+            warnings.append(f"0 AI Video credits left in {overview.plan_name}")
+        if (row.auto_poster_enabled or row.auto_banner_enabled) and overview.images_remaining <= 0:
+            warnings.append(f"0 AI Image credits left in {overview.plan_name}")
+
+        if warnings:
+            warn_str = " & ".join(warnings)
+            notify_user_async(
+                current_user.id,
+                category="autopilot_failed",
+                title="⚠️ Auto-Pilot Credit Limit Reached",
+                body=f"Scheduled creatives cannot generate for items with {warn_str}. Upgrade your plan to unlock more credits!",
+                data={"screen": "Subscription", "reason": "credits_exhausted_on_save"},
+                channel_id="adcraft_default",
+            )
+            msg = f"Auto-Pilot saved, but {warn_str}. Upgrade your plan to generate!"
+        else:
+            v_desc = (
+                "Smart Auto"
+                if row.video_schedule_mode == "auto"
+                else f"{row.video_preferred_date} at {row.video_preferred_time}"
+            )
+            i_desc = (
+                "Smart Auto"
+                if row.image_schedule_mode == "auto"
+                else f"{row.image_preferred_date} at {row.image_preferred_time}"
+            )
+            notify_user_async(
+                current_user.id,
+                category="autopilot_scheduled",
+                title="🤖 AI Auto-Pilot Activated!",
+                body=f"Your brand ads will auto-create on time (Videos: {v_desc} • Images: {i_desc}) & show on your Dashboard.",
+                data={"screen": "Home"},
+                channel_id="adcraft_default",
+            )
+            msg = "AI Auto-Pilot is ON! Creatives will be generated & posted right on your selected date & time."
     else:
         notify_user_async(
             current_user.id,
@@ -112,7 +131,8 @@ def save_autopilot_settings(
         )
         msg = "AI Auto-Pilot paused."
 
-    return build_autopilot_overview(db, current_user, message=msg)
+    overview.message = msg
+    return overview
 
 
 @router.get("/media/{job_id}")

@@ -30,6 +30,7 @@ from app.models import (
     AutoPilotSettings,
     BusinessProfile,
     InstagramConnection,
+    NotificationLog,
     ScheduledAutoPost,
     User,
 )
@@ -965,6 +966,43 @@ def recover_interrupted_autopilot_jobs(include_all_generating: bool = False) -> 
     return recovered
 
 
+def _notify_credit_exhausted_once(
+    db: Session,
+    user_id: int,
+    *,
+    reason_key: str,
+    title: str,
+    body: str,
+) -> None:
+    """
+    Sends a clear FCM push + NotificationLog explaining why Auto-Pilot could not generate
+    a Video/Image (0 credits left or plan expired), deduplicated once per 24h per reason_key.
+    """
+    cutoff = datetime.now(timezone.utc) - timedelta(hours=24)
+    marker = f'"reason": "{reason_key}"'
+    recent = (
+        db.query(NotificationLog)
+        .filter(
+            NotificationLog.user_id == user_id,
+            NotificationLog.category == "autopilot_failed",
+            NotificationLog.data_json.contains(marker),
+            NotificationLog.created_at >= cutoff,
+        )
+        .first()
+    )
+    if recent is not None:
+        return
+    notify_user(
+        db,
+        user_id,
+        category="autopilot_failed",
+        title=title,
+        body=body,
+        data={"screen": "Subscription", "reason": reason_key},
+        channel_id="adcraft_default",
+    )
+
+
 def enqueue_due_autopilot_jobs() -> int:
     """
     Just-In-Time Durable Enqueuer:
@@ -972,6 +1010,8 @@ def enqueue_due_autopilot_jobs() -> int:
     has arrived (including any missed window while the server was offline!), inserts a
     persistent `status='queued'` job into SQLite, advances the next cadence slot, and wakes
     the sequential FIFO worker thread.
+    If plan is expired or Video/Image credits are exhausted (0 left), notifies the user with
+    the exact reason so they know why the creative was not generated!
     """
     db = SessionLocal()
     enqueued = 0
@@ -987,21 +1027,46 @@ def enqueue_due_autopilot_jobs() -> int:
             if user is None or not getattr(user, "is_active", True):
                 continue
             sub = get_or_create_subscription(db, user)
+            plan_cfg = PLAN_CATALOG.get(sub.plan_id, PLAN_CATALOG["trial"])
+            plan_name = plan_cfg["name"]
+
+            v_due = (
+                cfg_row.auto_video_enabled
+                and cfg_row.video_next_run_at is not None
+                and _aware_utc(cfg_row.video_next_run_at) <= now
+            )
+            banner_allowed = bool(plan_cfg["features"].get("ai_banner_studio", False))
+            want_posters = bool(cfg_row.auto_poster_enabled)
+            want_banners = bool(cfg_row.auto_banner_enabled) and banner_allowed
+            i_due = (
+                (want_posters or want_banners)
+                and cfg_row.image_next_run_at is not None
+                and _aware_utc(cfg_row.image_next_run_at) <= now
+            )
+
             if sub.status == "expired":
+                if v_due or i_due:
+                    cfg_row.video_next_run_at = None
+                    cfg_row.image_next_run_at = None
+                    db.commit()
+                    _notify_credit_exhausted_once(
+                        db,
+                        user.id,
+                        reason_key="plan_expired",
+                        title="⚠️ Auto-Pilot Stopped — Plan Expired",
+                        body=(
+                            f"Your scheduled AI Video/Image could not be created because your {plan_name} has expired. "
+                            "Upgrade to Lite (₹899), Growth (₹2,100), or Scale (₹6,700) to resume Auto-Pilot!"
+                        ),
+                    )
                 continue
 
-            plan_cfg = PLAN_CATALOG.get(sub.plan_id, PLAN_CATALOG["trial"])
-            banner_allowed = bool(plan_cfg["features"].get("ai_banner_studio", False))
             profile = db.query(BusinessProfile).filter(BusinessProfile.user_id == user.id).first()
             topics = _build_campaign_topics(profile)
             brand = profile.business_name if profile else "Our Brand"
 
             # 1) Video due check (catches missed offline runs too!) -> enqueue into durable SQLite queue
-            if (
-                cfg_row.auto_video_enabled
-                and cfg_row.video_next_run_at is not None
-                and _aware_utc(cfg_row.video_next_run_at) <= now
-            ):
+            if v_due:
                 if (sub.videos_limit - sub.videos_used) > 0:
                     idx = cfg_row.video_run_index or 0
                     title, offer = topics[idx % len(topics)]
@@ -1035,15 +1100,20 @@ def enqueue_due_autopilot_jobs() -> int:
                 else:
                     cfg_row.video_next_run_at = None
                     db.commit()
+                    _notify_credit_exhausted_once(
+                        db,
+                        user.id,
+                        reason_key="video_credits_exhausted",
+                        title="🎬 Auto-Pilot Video Not Created — 0 Credits Left",
+                        body=(
+                            f"Your scheduled AI Video could not be generated because you have used all "
+                            f"{sub.videos_used}/{sub.videos_limit} AI Video credits in your {plan_name}. "
+                            "Upgrade your plan to unlock more AI Videos!"
+                        ),
+                    )
 
             # 2) Images (Poster / Banner) due check -> enqueue into durable SQLite queue
-            want_posters = bool(cfg_row.auto_poster_enabled)
-            want_banners = bool(cfg_row.auto_banner_enabled) and banner_allowed
-            if (
-                (want_posters or want_banners)
-                and cfg_row.image_next_run_at is not None
-                and _aware_utc(cfg_row.image_next_run_at) <= now
-            ):
+            if i_due:
                 if (sub.images_limit - sub.images_used) > 0:
                     idx = cfg_row.image_run_index or 0
                     if want_posters and want_banners:
@@ -1084,6 +1154,17 @@ def enqueue_due_autopilot_jobs() -> int:
                 else:
                     cfg_row.image_next_run_at = None
                     db.commit()
+                    _notify_credit_exhausted_once(
+                        db,
+                        user.id,
+                        reason_key="image_credits_exhausted",
+                        title="🖼️ Auto-Pilot Image Not Created — 0 Credits Left",
+                        body=(
+                            f"Your scheduled AI Poster/Banner could not be generated because you have used all "
+                            f"{sub.images_used}/{sub.images_limit} AI Image credits in your {plan_name}. "
+                            "Upgrade your plan to unlock up to 128 AI Images!"
+                        ),
+                    )
 
         if enqueued > 0:
             _QUEUE_WAKE_EVENT.set()
