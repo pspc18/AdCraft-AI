@@ -47,6 +47,11 @@ from app.services.subscription_service import (
     format_inr,
     get_or_create_subscription,
 )
+from app.services.whatsapp_service import (
+    get_whatsapp_config_status,
+    save_whatsapp_runtime_config,
+    send_whatsapp_message,
+)
 
 settings = get_settings()
 
@@ -119,6 +124,13 @@ class AdminBroadcastRequest(BaseModel):
         "NotificationLogs",
     ] = "Home"
     image_url: Optional[str] = Field(default=None, max_length=500)
+
+
+class AdminWhatsAppConfigRequest(BaseModel):
+    api_url: str = Field(default="https://int.chatway.in/api/send-msg", max_length=300)
+    username: str = Field(..., min_length=1, max_length=120)
+    token: str = Field(..., min_length=4, max_length=300)
+    test_phone: Optional[str] = Field(default=None, max_length=20)
 
 
 @admin_page_router.get("/", response_class=HTMLResponse)
@@ -1091,6 +1103,7 @@ def admin_broadcast_stats(
 
     return {
         "fcm_configured": is_fcm_configured(),
+        "whatsapp": get_whatsapp_config_status(),
         "total_tokens": len(tokens),
         "fcm_tokens": fcm_cnt,
         "expo_tokens": expo_cnt,
@@ -1218,4 +1231,42 @@ async def admin_upload_fcm_service_account(
         "client_email": parsed.get("client_email"),
         "fcm_configured": True,
         "message": f"Firebase FCM HTTP v1 connected & verified for project '{project_id}'!",
+    }
+
+
+@router.post("/broadcast/whatsapp-config")
+def admin_save_whatsapp_config(
+    payload: AdminWhatsAppConfigRequest,
+    _admin: Dict[str, Any] = Depends(get_current_admin),
+) -> Dict[str, Any]:
+    """
+    Saves Chatway WhatsApp OTP Gateway credentials securely to `storage/whatsapp_config.json`
+    (zero secrets in Git!) so real random 6-digit WhatsApp OTPs work live immediately.
+    """
+    try:
+        st = save_whatsapp_runtime_config(
+            api_url=payload.api_url,
+            username=payload.username,
+            token=payload.token,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    test_msg = ""
+    if payload.test_phone and payload.test_phone.strip():
+        res = send_whatsapp_message(
+            payload.test_phone.strip(),
+            "✅ *AdCraft AI Studio* — WhatsApp OTP Gateway is now LIVE and verified!",
+        )
+        if res.get("status") != "success":
+            raise HTTPException(
+                status_code=400,
+                detail=f"Saved credentials, but live WhatsApp test failed: {res.get('message')}",
+            )
+        test_msg = f" & test message delivered to {payload.test_phone.strip()}!"
+
+    return {
+        "ok": True,
+        "whatsapp": st,
+        "message": f"WhatsApp OTP Gateway (Chatway) saved & active{test_msg}",
     }

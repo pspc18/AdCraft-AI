@@ -31,7 +31,7 @@ class Settings(BaseSettings):
     # WhatsApp OTP (Chatway Gateway)
     WHATSAPP_OTP_ENABLED: bool = True
     OTP_EXPIRE_MINUTES: int = 5
-    OTP_RESEND_COOLDOWN_SECONDS: int = 30
+    OTP_RESEND_COOLDOWN_SECONDS: int = 60
     CHATWAY_API_URL: str = "https://int.chatway.in/api/send-msg"
     CHATWAY_USERNAME: str = ""
     CHATWAY_TOKEN: str = ""

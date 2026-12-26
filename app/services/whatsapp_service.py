@@ -1,6 +1,8 @@
+import json
 import logging
 import re
-from typing import Any, Dict, Optional
+from pathlib import Path
+from typing import Any, Dict, Optional, Tuple
 
 import requests
 
@@ -8,6 +10,63 @@ from app.config import get_settings
 
 logger = logging.getLogger(__name__)
 settings = get_settings()
+
+RUNTIME_WA_CONFIG_PATH = settings.STORAGE_DIR / "whatsapp_config.json"
+
+
+def _load_runtime_wa_config() -> Dict[str, str]:
+    if RUNTIME_WA_CONFIG_PATH.exists():
+        try:
+            data = json.loads(RUNTIME_WA_CONFIG_PATH.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                return {
+                    "api_url": str(data.get("api_url") or "").strip(),
+                    "username": str(data.get("username") or "").strip(),
+                    "token": str(data.get("token") or "").strip(),
+                }
+        except Exception as exc:
+            logger.warning("[WhatsApp] Failed reading runtime config: %s", exc)
+    return {}
+
+
+def resolve_chatway_credentials() -> Tuple[str, str, str]:
+    rt = _load_runtime_wa_config()
+    api_url = rt.get("api_url") or settings.CHATWAY_API_URL.strip() or "https://int.chatway.in/api/send-msg"
+    username = rt.get("username") or settings.CHATWAY_USERNAME.strip()
+    token = rt.get("token") or settings.CHATWAY_TOKEN.strip()
+    return api_url, username, token
+
+
+def save_whatsapp_runtime_config(api_url: str, username: str, token: str) -> Dict[str, Any]:
+    cleaned_url = (api_url or "").strip() or "https://int.chatway.in/api/send-msg"
+    cleaned_user = (username or "").strip()
+    cleaned_tok = (token or "").strip()
+    if not cleaned_user or not cleaned_tok:
+        raise ValueError("Both Chatway Username and Token are required.")
+    RUNTIME_WA_CONFIG_PATH.parent.mkdir(parents=True, exist_ok=True)
+    RUNTIME_WA_CONFIG_PATH.write_text(
+        json.dumps(
+            {
+                "api_url": cleaned_url,
+                "username": cleaned_user,
+                "token": cleaned_tok,
+            },
+            indent=2,
+        ),
+        encoding="utf-8",
+    )
+    return get_whatsapp_config_status()
+
+
+def get_whatsapp_config_status() -> Dict[str, Any]:
+    api_url, username, token = resolve_chatway_credentials()
+    configured = bool(settings.WHATSAPP_OTP_ENABLED and api_url and username and token)
+    return {
+        "configured": configured,
+        "api_url": api_url,
+        "username": username if username else "",
+        "token_set": bool(token),
+    }
 
 
 def format_indian_mobile(mobile: str) -> str:
@@ -27,12 +86,8 @@ def format_indian_mobile(mobile: str) -> str:
 
 
 def is_whatsapp_configured() -> bool:
-    return bool(
-        settings.WHATSAPP_OTP_ENABLED
-        and settings.CHATWAY_API_URL.strip()
-        and settings.CHATWAY_USERNAME.strip()
-        and settings.CHATWAY_TOKEN.strip()
-    )
+    api_url, username, token = resolve_chatway_credentials()
+    return bool(settings.WHATSAPP_OTP_ENABLED and api_url and username and token)
 
 
 def send_whatsapp_message(
@@ -51,9 +106,7 @@ def send_whatsapp_message(
         logger.warning("[WhatsApp] Invalid mobile number: %s", to_mobile)
         return {"status": "error", "message": "Invalid mobile number."}
 
-    api_url = settings.CHATWAY_API_URL.strip()
-    username = settings.CHATWAY_USERNAME.strip()
-    token = settings.CHATWAY_TOKEN.strip()
+    api_url, username, token = resolve_chatway_credentials()
 
     if not api_url or not username or not token:
         logger.warning("[WhatsApp] Chatway credentials not configured.")

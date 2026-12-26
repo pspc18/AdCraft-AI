@@ -18,7 +18,7 @@ from app.schemas import (
     UserOut,
     VerifyOtpRequest,
 )
-from app.services.auth_service import create_access_token, verify_mock_otp
+from app.services.auth_service import create_access_token
 from app.services.whatsapp_service import is_whatsapp_configured, send_whatsapp_otp
 
 logger = logging.getLogger(__name__)
@@ -63,10 +63,17 @@ def send_otp(
         biz_name = profile.business_name if profile else None
 
     now = datetime.now(timezone.utc)
-    cooldown = max(10, int(settings.OTP_RESEND_COOLDOWN_SECONDS))
-    expire_minutes = max(2, int(settings.OTP_EXPIRE_MINUTES))
+    cooldown = max(60, int(settings.OTP_RESEND_COOLDOWN_SECONDS))
+    expire_minutes = max(5, int(settings.OTP_EXPIRE_MINUTES))
 
-    # Anti-spam resend cooldown check
+    # Require live WhatsApp OTP gateway — NEVER silently accept dummy "123456" OTPs!
+    if not is_whatsapp_configured():
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="WhatsApp OTP gateway is not configured on this server. Configure Chatway credentials in Super Admin -> Broadcasting Hub.",
+        )
+
+    # Anti-spam 1-minute resend cooldown check
     latest_otp = (
         db.query(OtpVerification)
         .filter(OtpVerification.phone == payload.phone, OtpVerification.is_used.is_(False))
@@ -88,38 +95,37 @@ def send_otp(
         OtpVerification.is_used.is_(False),
     ).update({"is_used": True})
 
-    use_whatsapp = is_whatsapp_configured()
-    otp_code = _generate_six_digit_otp() if use_whatsapp else "123456"
-    delivery_channel = "whatsapp" if use_whatsapp else "mock"
+    # Always generate a cryptographically random 6-digit OTP (100000 - 999999)
+    otp_code = _generate_six_digit_otp()
+    delivery_channel = "whatsapp"
 
-    if use_whatsapp:
-        wa_result = send_whatsapp_otp(
-            phone=payload.phone,
-            otp_code=otp_code,
-            is_new_user=(existing_user is None),
-            business_name=biz_name,
-            expire_minutes=expire_minutes,
+    wa_result = send_whatsapp_otp(
+        phone=payload.phone,
+        otp_code=otp_code,
+        is_new_user=(existing_user is None),
+        business_name=biz_name,
+        expire_minutes=expire_minutes,
+    )
+    wa_ok = wa_result.get("status") == "success"
+    db.add(
+        NotificationLog(
+            user_id=existing_user.id if existing_user else None,
+            channel="whatsapp",
+            category="otp_login",
+            title="WhatsApp Login OTP",
+            body=f"Random 6-digit OTP dispatched to +91 {payload.phone[:2]}******{payload.phone[-2:]} (valid {expire_minutes}m)",
+            data_json=json.dumps({"phone_last4": payload.phone[-4:], "is_new_user": existing_user is None}),
+            status="sent" if wa_ok else "failed",
+            is_read=True,
+            error_message=None if wa_ok else str(wa_result.get("message") or "WhatsApp dispatch failed"),
         )
-        wa_ok = wa_result.get("status") == "success"
-        db.add(
-            NotificationLog(
-                user_id=existing_user.id if existing_user else None,
-                channel="whatsapp",
-                category="otp_login",
-                title="WhatsApp Login OTP",
-                body=f"6-digit OTP dispatched to +91 {payload.phone[:2]}******{payload.phone[-2:]}",
-                data_json=json.dumps({"phone_last4": payload.phone[-4:], "is_new_user": existing_user is None}),
-                status="sent" if wa_ok else "failed",
-                is_read=True,
-                error_message=None if wa_ok else str(wa_result.get("message") or "WhatsApp dispatch failed"),
-            )
+    )
+    if not wa_ok:
+        db.commit()
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=f"Could not send WhatsApp OTP: {wa_result.get('message', 'Gateway error')}. Please check your WhatsApp number and try again.",
         )
-        if not wa_ok:
-            db.commit()
-            raise HTTPException(
-                status_code=status.HTTP_502_BAD_GATEWAY,
-                detail=f"Could not send WhatsApp OTP: {wa_result.get('message', 'Gateway error')}. Please check your WhatsApp number and try again.",
-            )
 
     otp_row = OtpVerification(
         phone=payload.phone,
@@ -135,17 +141,9 @@ def send_otp(
     masked_phone = f"+91 {payload.phone[:5]} {payload.phone[5:]}"
     if existing_user is not None:
         greeting = f"Welcome back{f', {biz_name}' if biz_name else ''}!"
-        msg = (
-            f"{greeting} 6-digit OTP sent on WhatsApp to {masked_phone}."
-            if use_whatsapp
-            else f"{greeting} Enter OTP to sign in."
-        )
+        msg = f"{greeting} 6-digit OTP sent on WhatsApp to {masked_phone} (valid {expire_minutes} min)."
     else:
-        msg = (
-            f"6-digit OTP sent on WhatsApp to {masked_phone} to create your studio account."
-            if use_whatsapp
-            else "New mobile number detected. Verify OTP to create your studio account."
-        )
+        msg = f"6-digit OTP sent on WhatsApp to {masked_phone} to create your studio account (valid {expire_minutes} min)."
 
     return SendOtpResponse(
         message=msg,
@@ -162,9 +160,8 @@ def send_otp(
 @router.post("/verify-otp", response_model=AuthResponse)
 def verify_otp(payload: VerifyOtpRequest, db: Session = Depends(get_db)) -> AuthResponse:
     """
-    Verifies the 6-digit WhatsApp OTP stored in SQLite (with expiry & attempt limits).
-    - If mobile number exists: signs into the existing account.
-    - If mobile number is new: creates a new user account with `is_onboarded=False`.
+    Strictly verifies the random 6-digit WhatsApp OTP stored in SQLite
+    (5-minute expiry, single-use, max 5 wrong attempts — ZERO dummy/static OTPs!).
     """
     submitted = payload.otp.strip()
     now = datetime.now(timezone.utc)
@@ -179,54 +176,44 @@ def verify_otp(payload: VerifyOtpRequest, db: Session = Depends(get_db)) -> Auth
         .first()
     )
 
-    if is_whatsapp_configured():
-        if latest_otp is None:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="No active OTP found. Please request a fresh WhatsApp OTP.",
-            )
+    if latest_otp is None:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="No active OTP found. Please tap Resend OTP to get a fresh 6-digit WhatsApp code.",
+        )
 
-        if _ensure_aware_utc(latest_otp.expires_at) < now:
-            latest_otp.is_used = True
-            db.commit()
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="This WhatsApp OTP has expired. Tap Resend OTP to get a new code.",
-            )
-
-        if latest_otp.attempts >= MAX_OTP_ATTEMPTS:
-            latest_otp.is_used = True
-            db.commit()
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Too many wrong attempts. Tap Resend OTP for a fresh WhatsApp code.",
-            )
-
-        if not hmac.compare_digest(latest_otp.otp_code, submitted):
-            latest_otp.attempts += 1
-            remaining = max(0, MAX_OTP_ATTEMPTS - latest_otp.attempts)
-            if remaining == 0:
-                latest_otp.is_used = True
-            db.commit()
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail=(
-                    f"Incorrect WhatsApp OTP. {remaining} attempt{'s' if remaining != 1 else ''} remaining."
-                    if remaining > 0
-                    else "Too many wrong attempts. Please tap Resend OTP for a new WhatsApp code."
-                ),
-            )
-
+    if _ensure_aware_utc(latest_otp.expires_at) < now:
         latest_otp.is_used = True
-    else:
-        # Dev/offline mock fallback only when WHATSAPP_OTP_ENABLED=false
-        if not verify_mock_otp(submitted):
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Invalid OTP. Please enter the verification code.",
-            )
-        if latest_otp is not None:
+        db.commit()
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="This WhatsApp OTP has expired (valid for 5 minutes). Tap Resend OTP to get a new code.",
+        )
+
+    if latest_otp.attempts >= MAX_OTP_ATTEMPTS:
+        latest_otp.is_used = True
+        db.commit()
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Too many wrong attempts. Tap Resend OTP for a fresh WhatsApp code.",
+        )
+
+    if not hmac.compare_digest(latest_otp.otp_code, submitted):
+        latest_otp.attempts += 1
+        remaining = max(0, MAX_OTP_ATTEMPTS - latest_otp.attempts)
+        if remaining == 0:
             latest_otp.is_used = True
+        db.commit()
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=(
+                f"Incorrect WhatsApp OTP. {remaining} attempt{'s' if remaining != 1 else ''} remaining."
+                if remaining > 0
+                else "Too many wrong attempts. Please tap Resend OTP for a new WhatsApp code."
+            ),
+        )
+
+    latest_otp.is_used = True
 
     user = db.query(User).filter(User.phone == payload.phone).first()
     if user is not None and not getattr(user, "is_active", True):
