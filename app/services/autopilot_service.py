@@ -414,14 +414,15 @@ def build_autopilot_overview(
         else ("env-account" if ig_connected else None)
     )
 
-    # ONLY return actual generated / generating / posted Auto-Pilot creations (NEVER pre-created future tasks)
+    # ONLY return created & saved Auto-Pilot Videos, Posters & Banners (posted or ready for post)
     creations_rows = (
         db.query(ScheduledAutoPost)
         .filter(
             ScheduledAutoPost.user_id == user.id,
-            ScheduledAutoPost.status.in_(("generating", "posted", "generated_only", "failed")),
+            ScheduledAutoPost.status.in_(("posted", "generated_only")),
+            ScheduledAutoPost.media_path.isnot(None),
         )
-        .order_by(ScheduledAutoPost.created_at.desc())
+        .order_by(ScheduledAutoPost.executed_at.desc(), ScheduledAutoPost.created_at.desc())
         .limit(12)
         .all()
     )
@@ -442,15 +443,28 @@ def build_autopilot_overview(
     posted_count = sum(1 for j in creations_rows if j.status == "posted")
 
     creations_out: List[ScheduledAutoPostOut] = []
+    thumb_updated = False
     for j in creations_rows:
-        has_media = bool(j.media_path and Path(j.media_path).exists())
-        has_thumb = bool(j.thumbnail_path and Path(j.thumbnail_path).exists())
+        media_file = Path(j.media_path) if j.media_path else None
+        if not media_file or not media_file.exists():
+            continue
+
+        # Ensure saved videos always have a real extracted video frame thumbnail
+        thumb_file = Path(j.thumbnail_path) if j.thumbnail_path else None
+        if j.media_type == "video" and (not thumb_file or not thumb_file.exists()):
+            candidate_thumb = media_file.with_suffix(".jpg")
+            if _extract_video_thumbnail(media_file, candidate_thumb):
+                j.thumbnail_path = str(candidate_thumb)
+                thumb_file = candidate_thumb
+                thumb_updated = True
+
+        has_thumb = bool(thumb_file and thumb_file.exists())
         ver = int(j.executed_at.timestamp()) if j.executed_at else j.id
-        media_url = f"{settings.API_V1_PREFIX}/autopilot/media/{j.id}?v={ver}" if has_media else None
+        media_url = f"{settings.API_V1_PREFIX}/autopilot/media/{j.id}?v={ver}"
         thumb_url = (
             f"{settings.API_V1_PREFIX}/autopilot/thumb/{j.id}?v={ver}"
             if has_thumb
-            else (media_url if (has_media and j.media_type != "video") else None)
+            else (media_url if j.media_type != "video" else None)
         )
         creations_out.append(
             ScheduledAutoPostOut(
@@ -475,6 +489,8 @@ def build_autopilot_overview(
                 executed_at=j.executed_at,
             )
         )
+    if thumb_updated:
+        db.commit()
 
     return AutoPilotOverviewResponse(
         settings=AutoPilotSettingsIn(
