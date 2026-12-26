@@ -804,7 +804,11 @@
                     <div class="panel-title">Compose Push Broadcast</div>
                     <div class="panel-sub">Send instant Firebase FCM / Expo Push + In-App alerts to all registered tokens or a targeted segment</div>
                   </div>
-                  <span class="pill pill-success" id="bc-fcm-pill">FCM Checking...</span>
+                  <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                    <span class="pill pill-success" id="bc-fcm-pill">FCM Checking...</span>
+                    <input type="file" id="fcm-file-input" accept=".json,application/json" style="display:none;" />
+                    <button type="button" class="btn btn-secondary btn-sm" id="fcm-upload-btn">⚙ Upload service-account.json</button>
+                  </div>
                 </div>
 
                 <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:14px;">
@@ -1683,6 +1687,36 @@
     }
     document.getElementById('bc-title').addEventListener('input', syncBcPreview);
     document.getElementById('bc-body').addEventListener('input', syncBcPreview);
+
+    document.getElementById('fcm-upload-btn').onclick = () => {
+      document.getElementById('fcm-file-input').click();
+    };
+    document.getElementById('fcm-file-input').onchange = async (e) => {
+      const file = e.target.files && e.target.files[0];
+      if (!file) return;
+      const btn = document.getElementById('fcm-upload-btn');
+      btn.disabled = true;
+      btn.textContent = 'Uploading & Verifying...';
+      try {
+        const fd = new FormData();
+        fd.append('file', file);
+        const res = await fetch('/api/admin/broadcast/upload-fcm-config', {
+          method: 'POST',
+          headers: { Authorization: 'Bearer ' + getToken() },
+          body: fd,
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(data.detail || 'Upload failed');
+        toast(data.message);
+        loadBroadcastHub();
+      } catch (err) {
+        toast(err.message, true);
+      } finally {
+        e.target.value = '';
+        btn.disabled = false;
+        btn.textContent = '⚙ Upload service-account.json';
+      }
+    };
 
     async function loadBroadcastHub() {
       try {

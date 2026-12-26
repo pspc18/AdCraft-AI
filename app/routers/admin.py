@@ -5,7 +5,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Literal, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile, status
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
@@ -34,7 +34,13 @@ from app.services.autopilot_service import (
     process_due_autopilot_jobs,
     sync_autopilot_next_runs,
 )
-from app.services.fcm_service import is_fcm_configured, notify_user, notify_user_async
+from app.services.fcm_service import (
+    get_fcm_access_token,
+    is_fcm_configured,
+    notify_user,
+    notify_user_async,
+    reset_fcm_token_cache,
+)
 from app.services.subscription_service import (
     PLAN_CATALOG,
     activate_paid_plan,
@@ -1162,4 +1168,54 @@ def admin_send_broadcast(
             f"Broadcast delivered to {len(targets)} user(s): "
             f"{push_sent} device push(es) sent, {in_app_only} in-app inbox, {push_failed} failed."
         ),
+    }
+
+
+@router.post("/broadcast/upload-fcm-config")
+async def admin_upload_fcm_service_account(
+    file: UploadFile = File(...),
+    _admin: Dict[str, Any] = Depends(get_current_admin),
+) -> Dict[str, Any]:
+    """
+    Securely uploads Firebase `service-account.json` over HTTPS directly to the server's
+    `storage/firebase/service-account.json` (zero secrets in Git!) and verifies live OAuth2.
+    """
+    raw = await file.read()
+    if not raw or len(raw) > 256 * 1024:
+        raise HTTPException(status_code=400, detail="Invalid file size (expected JSON < 256 KB).")
+
+    try:
+        parsed = json.loads(raw.decode("utf-8"))
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=f"Invalid JSON file: {exc}") from exc
+
+    required_keys = ("type", "project_id", "private_key", "client_email")
+    missing = [k for k in required_keys if not parsed.get(k)]
+    if missing or parsed.get("type") != "service_account":
+        raise HTTPException(
+            status_code=400,
+            detail=f"Not a valid Firebase service-account.json (missing: {', '.join(missing) or 'type=service_account'}).",
+        )
+
+    dest = Path(settings.FIREBASE_SERVICE_ACCOUNT_PATH)
+    if not dest.is_absolute():
+        dest = BASE_DIR / dest
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    dest.write_bytes(raw)
+
+    reset_fcm_token_cache()
+    try:
+        _tok, project_id = get_fcm_access_token()
+    except Exception as exc:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Saved file, but Firebase OAuth2 verification failed: {exc}",
+        ) from exc
+
+    return {
+        "ok": True,
+        "project_id": project_id,
+        "client_email": parsed.get("client_email"),
+        "fcm_configured": True,
+        "message": f"Firebase FCM HTTP v1 connected & verified for project '{project_id}'!",
     }

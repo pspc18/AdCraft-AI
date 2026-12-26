@@ -59,6 +59,14 @@ def _load_service_account_info() -> Optional[Dict[str, Any]]:
     return None
 
 
+def reset_fcm_token_cache() -> None:
+    global _CACHED_ACCESS_TOKEN, _CACHED_TOKEN_EXPIRY, _CACHED_PROJECT_ID
+    with _TOKEN_CACHE_LOCK:
+        _CACHED_ACCESS_TOKEN = None
+        _CACHED_TOKEN_EXPIRY = 0.0
+        _CACHED_PROJECT_ID = None
+
+
 def is_fcm_configured() -> bool:
     info = _load_service_account_info()
     return bool(info and info.get("private_key") and info.get("client_email"))
