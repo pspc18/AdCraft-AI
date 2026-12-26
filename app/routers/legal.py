@@ -136,7 +136,7 @@ def _render_page(title: str, badge: str, body_html: str) -> str:
 </html>"""
 
 
-@router.get("/", response_class=HTMLResponse)
+@router.get("/api-status", response_class=HTMLResponse)
 def landing_page():
     body = """
       <h1>AdCraft AI Studio API</h1>

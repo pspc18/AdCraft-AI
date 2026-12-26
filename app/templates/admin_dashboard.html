@@ -568,11 +568,21 @@
           <label>Admin Password</label>
           <input id="adm-pass" class="input" type="password" placeholder="Enter password" required />
         </div>
+        <label style="display:flex;align-items:center;gap:9px;margin:2px 0 16px;font-size:12.5px;color:var(--text-2);cursor:pointer;user-select:none;">
+          <input id="adm-keep" type="checkbox" checked style="width:16px;height:16px;accent-color:var(--primary);cursor:pointer;" />
+          <span>Keep me logged in until I sign out</span>
+        </label>
         <div id="login-err" style="display:none;margin-bottom:12px;padding:10px;border-radius:10px;background:var(--danger-soft);color:var(--danger);font-size:12.5px;font-weight:600;"></div>
         <button id="login-btn" class="btn btn-primary" style="width:100%;padding:12px;" type="submit">
           Sign In to Command Center →
         </button>
       </form>
+      <div style="margin-top:18px;padding-top:14px;border-top:1px solid var(--border);display:flex;justify-content:center;gap:14px;flex-wrap:wrap;font-size:11.5px;">
+        <a href="/privacy" style="color:var(--text-3);text-decoration:none;">Privacy Policy</a>
+        <a href="/terms" style="color:var(--text-3);text-decoration:none;">Terms</a>
+        <a href="/data-deletion" style="color:var(--text-3);text-decoration:none;">Data Deletion</a>
+        <a href="/api-status" style="color:var(--text-3);text-decoration:none;">API Status</a>
+      </div>
     </div>
   </div>
 
@@ -922,8 +932,23 @@
       applyTheme(cur === 'dark' ? 'light' : 'dark');
     };
 
-    function getToken() { return localStorage.getItem(TOKEN_KEY) || ''; }
-    function setToken(t) { t ? localStorage.setItem(TOKEN_KEY, t) : localStorage.removeItem(TOKEN_KEY); }
+    function getToken() {
+      return localStorage.getItem(TOKEN_KEY) || sessionStorage.getItem(TOKEN_KEY) || '';
+    }
+    function setToken(t, keepLoggedIn = true) {
+      if (!t) {
+        localStorage.removeItem(TOKEN_KEY);
+        sessionStorage.removeItem(TOKEN_KEY);
+        return;
+      }
+      if (keepLoggedIn) {
+        sessionStorage.removeItem(TOKEN_KEY);
+        localStorage.setItem(TOKEN_KEY, t);
+      } else {
+        localStorage.removeItem(TOKEN_KEY);
+        sessionStorage.setItem(TOKEN_KEY, t);
+      }
+    }
 
     async function api(path, opts = {}) {
       const headers = Object.assign({ 'Content-Type': 'application/json' }, opts.headers || {});
@@ -963,14 +988,16 @@
       btn.disabled = true;
       btn.textContent = 'Signing in...';
       try {
+        const keep = document.getElementById('adm-keep').checked;
         const res = await api('/api/admin/login', {
           method: 'POST',
           body: JSON.stringify({
             username: document.getElementById('adm-user').value.trim(),
             password: document.getElementById('adm-pass').value,
+            keep_logged_in: keep,
           }),
         });
-        setToken(res.access_token);
+        setToken(res.access_token, keep);
         showApp();
         toast('Welcome back, Super Admin!');
       } catch (err) {

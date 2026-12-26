@@ -75,6 +75,7 @@ def _fmt_ist_dt(dt: Optional[datetime]) -> str:
 class AdminLoginRequest(BaseModel):
     username: str = Field(..., min_length=1, max_length=80)
     password: str = Field(..., min_length=1, max_length=120)
+    keep_logged_in: bool = True
 
 
 class ToggleUserStatusRequest(BaseModel):
@@ -86,6 +87,7 @@ class AdminAssignPlanRequest(BaseModel):
     duration_days: Optional[int] = Field(default=None, ge=1, le=365)
 
 
+@admin_page_router.get("/", response_class=HTMLResponse)
 @admin_page_router.get("/admin", response_class=HTMLResponse)
 def serve_super_admin_dashboard() -> HTMLResponse:
     if not TEMPLATE_PATH.exists():
@@ -108,12 +110,16 @@ def admin_login(payload: AdminLoginRequest) -> Dict[str, Any]:
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid Super Admin username or password.",
         )
-    token = create_admin_access_token(settings.ADMIN_USERNAME.strip())
+    token = create_admin_access_token(
+        settings.ADMIN_USERNAME.strip(),
+        keep_logged_in=payload.keep_logged_in,
+    )
     return {
         "access_token": token,
         "token_type": "bearer",
         "username": settings.ADMIN_USERNAME.strip(),
         "role": "super_admin",
+        "keep_logged_in": payload.keep_logged_in,
     }
 
 

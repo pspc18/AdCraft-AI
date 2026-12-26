@@ -35,13 +35,17 @@ def verify_mock_otp(otp: str) -> bool:
     return otp.strip() in {settings.MOCK_OTP, "123456", "1234"}
 
 
-def create_admin_access_token(username: str) -> str:
+def create_admin_access_token(username: str, keep_logged_in: bool = True) -> str:
     now = datetime.now(timezone.utc)
-    expire = now + timedelta(hours=max(1, int(settings.ADMIN_JWT_EXPIRE_HOURS)))
+    if keep_logged_in:
+        expire = now + timedelta(days=3650)  # Persistent session until explicit Sign Out
+    else:
+        expire = now + timedelta(hours=max(1, int(settings.ADMIN_JWT_EXPIRE_HOURS)))
     payload: Dict[str, Any] = {
         "sub": f"admin:{username}",
         "role": "super_admin",
         "username": username,
+        "persistent": keep_logged_in,
         "iat": now,
         "exp": expire,
     }
