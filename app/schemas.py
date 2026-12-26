@@ -437,6 +437,14 @@ class ScheduledAutoPostOut(BaseModel):
     executed_at: Optional[datetime] = None
 
 
+class UpcomingAutoPilotSlotOut(BaseModel):
+    media_type: str  # "video" | "poster" | "banner"
+    label: str
+    scheduled_for: datetime
+    scheduled_ist_label: str
+    auto_instagram_post: bool = True
+
+
 class AutoPilotOverviewResponse(BaseModel):
     settings: AutoPilotSettingsIn
     instagram_connected: bool
@@ -450,5 +458,6 @@ class AutoPilotOverviewResponse(BaseModel):
     next_video_run_label: Optional[str] = None
     next_image_run_label: Optional[str] = None
     next_run_label: Optional[str] = None
+    upcoming_slots: List[UpcomingAutoPilotSlotOut] = Field(default_factory=list)
     creations: List[ScheduledAutoPostOut] = Field(default_factory=list)
     message: Optional[str] = None

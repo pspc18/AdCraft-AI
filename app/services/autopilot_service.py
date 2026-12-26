@@ -39,6 +39,7 @@ from app.schemas import (
     AutoPilotSettingsIn,
     BannerGenerateRequest,
     ScheduledAutoPostOut,
+    UpcomingAutoPilotSlotOut,
     VideoGenerateRequest,
 )
 from app.services.fcm_service import notify_user
@@ -482,10 +483,61 @@ def build_autopilot_overview(
     v_cadence = cfg_row.video_repeat_cadence if cfg_row.video_repeat_cadence in valid_cadences else "every_2_days"
     i_cadence = cfg_row.image_repeat_cadence if cfg_row.image_repeat_cadence in valid_cadences else "daily"
 
-    v_next = _aware_utc(cfg_row.video_next_run_at) if cfg_row.enabled and cfg_row.video_next_run_at else None
-    i_next = _aware_utc(cfg_row.image_next_run_at) if cfg_row.enabled and cfg_row.image_next_run_at else None
-    earliest_candidates = [dt for dt in (v_next, i_next) if dt is not None]
-    earliest = min(earliest_candidates) if earliest_candidates else None
+    now_utc = datetime.now(timezone.utc)
+    plan_expired = sub.status == "expired" or _aware_utc(sub.expires_at) <= now_utc
+    videos_rem = max(0, sub.videos_limit - sub.videos_used)
+    images_rem = max(0, sub.images_limit - sub.images_used)
+
+    # Build closest upcoming slots strictly sorted chronologically (only valid, credited, non-expired items!)
+    v_next: Optional[datetime] = None
+    i_next: Optional[datetime] = None
+    upcoming_slots: List[UpcomingAutoPilotSlotOut] = []
+
+    if cfg_row.enabled and not plan_expired:
+        if cfg_row.auto_video_enabled and videos_rem > 0 and cfg_row.video_next_run_at:
+            cand_v = _aware_utc(cfg_row.video_next_run_at)
+            if cand_v >= now_utc - timedelta(minutes=2):
+                v_next = cand_v
+                upcoming_slots.append(
+                    UpcomingAutoPilotSlotOut(
+                        media_type="video",
+                        label="Video Reel",
+                        scheduled_for=cand_v,
+                        scheduled_ist_label=format_ist_label(cand_v),
+                        auto_instagram_post=bool(cfg_row.video_auto_instagram_post),
+                    )
+                )
+
+        want_posters = bool(cfg_row.auto_poster_enabled)
+        want_banners = bool(cfg_row.auto_banner_enabled) and can_auto_banner
+        if (want_posters or want_banners) and images_rem > 0 and cfg_row.image_next_run_at:
+            cand_i = _aware_utc(cfg_row.image_next_run_at)
+            if cand_i >= now_utc - timedelta(minutes=2):
+                i_next = cand_i
+                idx_i = cfg_row.image_run_index or 0
+                if want_posters and want_banners:
+                    next_img_type = "banner" if idx_i % 2 == 1 else "poster"
+                elif want_banners:
+                    next_img_type = "banner"
+                else:
+                    next_img_type = "poster"
+                upcoming_slots.append(
+                    UpcomingAutoPilotSlotOut(
+                        media_type=next_img_type,
+                        label="Banner" if next_img_type == "banner" else "Poster",
+                        scheduled_for=cand_i,
+                        scheduled_ist_label=format_ist_label(cand_i),
+                        auto_instagram_post=bool(cfg_row.image_auto_instagram_post),
+                    )
+                )
+
+    upcoming_slots.sort(key=lambda s: s.scheduled_for)
+    closest_slot = upcoming_slots[0] if upcoming_slots else None
+    next_run_label = (
+        f"{closest_slot.label} • {closest_slot.scheduled_ist_label}"
+        if closest_slot
+        else None
+    )
 
     posted_count = sum(1 for j in creations_rows if j.status == "posted")
 
@@ -564,13 +616,14 @@ def build_autopilot_overview(
         instagram_username=ig_username,
         plan_id=sub.plan_id,
         plan_name=plan_name,
-        videos_remaining=max(0, sub.videos_limit - sub.videos_used),
-        images_remaining=max(0, sub.images_limit - sub.images_used),
+        videos_remaining=videos_rem,
+        images_remaining=images_rem,
         can_auto_banner=can_auto_banner,
         posted_count=posted_count,
         next_video_run_label=format_ist_label(v_next) if v_next else None,
         next_image_run_label=format_ist_label(i_next) if i_next else None,
-        next_run_label=format_ist_label(earliest) if earliest else None,
+        next_run_label=next_run_label,
+        upcoming_slots=upcoming_slots,
         creations=creations_out,
         message=message,
     )
