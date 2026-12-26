@@ -87,6 +87,10 @@ class AdminAssignPlanRequest(BaseModel):
     duration_days: Optional[int] = Field(default=None, ge=1, le=365)
 
 
+class AdminTruncateRequest(BaseModel):
+    target: Literal["autopilot_media", "notifications", "both"] = "both"
+
+
 @admin_page_router.get("/", response_class=HTMLResponse)
 @admin_page_router.get("/admin", response_class=HTMLResponse)
 def serve_super_admin_dashboard() -> HTMLResponse:
@@ -836,3 +840,56 @@ def admin_notifications_log(
         })
 
     return {"count": len(items), "items": items}
+
+
+@router.post("/maintenance/truncate")
+def admin_truncate_logs_and_media(
+    payload: AdminTruncateRequest,
+    _admin: Dict[str, Any] = Depends(get_current_admin),
+    db: Session = Depends(get_db),
+) -> Dict[str, Any]:
+    """
+    Truncates Auto-Pilot generated media records (+ disk files) and/or Workflow
+    Notification Logs cleanly from SQLite.
+    """
+    deleted_media_rows = 0
+    deleted_files = 0
+    deleted_notif_rows = 0
+
+    if payload.target in ("autopilot_media", "both"):
+        rows = db.query(ScheduledAutoPost).all()
+        for r in rows:
+            for p_str in (r.media_path, r.thumbnail_path):
+                if p_str:
+                    try:
+                        fp = Path(p_str)
+                        if fp.exists() and fp.is_file():
+                            fp.unlink(missing_ok=True)
+                            deleted_files += 1
+                    except OSError:
+                        pass
+        deleted_media_rows = db.query(ScheduledAutoPost).delete()
+        # Clean up any orphaned files inside AUTOPILOT_MEDIA_DIR
+        if settings.AUTOPILOT_MEDIA_DIR.exists():
+            for fp in settings.AUTOPILOT_MEDIA_DIR.rglob("*"):
+                if fp.is_file():
+                    try:
+                        fp.unlink(missing_ok=True)
+                        deleted_files += 1
+                    except OSError:
+                        pass
+
+    if payload.target in ("notifications", "both"):
+        deleted_notif_rows = db.query(NotificationLog).delete()
+
+    db.commit()
+    return {
+        "ok": True,
+        "deleted_media_rows": deleted_media_rows,
+        "deleted_files": deleted_files,
+        "deleted_notif_rows": deleted_notif_rows,
+        "message": (
+            f"Truncated {deleted_media_rows} Auto-Pilot media record(s) ({deleted_files} file(s)) "
+            f"and {deleted_notif_rows} notification log(s)."
+        ),
+    }

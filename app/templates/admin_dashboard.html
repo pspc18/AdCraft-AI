@@ -782,6 +782,7 @@
                     <option value="generating">Generating</option>
                     <option value="failed">Failed</option>
                   </select>
+                  <button class="btn btn-danger btn-sm" id="truncate-media-btn">🗑 Truncate Media</button>
                 </div>
               </div>
               <div class="media-grid" id="media-grid"></div>
@@ -834,21 +835,24 @@
                   <div class="panel-title">System Workflow Notification Logs</div>
                   <div class="panel-sub">Login/OTP, Onboarding, Plan Subscribed/Expiring, AI Renders, Instagram Posts &amp; Auto-Pilot alerts</div>
                 </div>
-                <select id="notif-cat-filter">
-                  <option value="all">All Categories</option>
-                  <option value="autopilot_posted">Auto-Pilot Posted</option>
-                  <option value="autopilot_scheduled">Auto-Pilot Scheduled</option>
-                  <option value="autopilot_failed">Auto-Pilot Failed</option>
-                  <option value="instagram_published">Instagram Published</option>
-                  <option value="instagram_connected">Instagram Connected</option>
-                  <option value="video_ready">Video Ready</option>
-                  <option value="poster_ready">Poster/Banner Ready</option>
-                  <option value="plan_activated">Plan Subscribed</option>
-                  <option value="plan_expiring">Plan Expiring</option>
-                  <option value="account_login">Account Login / Status</option>
-                  <option value="otp_login">WhatsApp OTP</option>
-                  <option value="daily_ideas">Daily AI Ideas</option>
-                </select>
+                <div class="filters" style="margin-bottom:0;">
+                  <select id="notif-cat-filter">
+                    <option value="all">All Categories</option>
+                    <option value="autopilot_posted">Auto-Pilot Posted</option>
+                    <option value="autopilot_scheduled">Auto-Pilot Scheduled</option>
+                    <option value="autopilot_failed">Auto-Pilot Failed</option>
+                    <option value="instagram_published">Instagram Published</option>
+                    <option value="instagram_connected">Instagram Connected</option>
+                    <option value="video_ready">Video Ready</option>
+                    <option value="poster_ready">Poster/Banner Ready</option>
+                    <option value="plan_activated">Plan Subscribed</option>
+                    <option value="plan_expiring">Plan Expiring</option>
+                    <option value="account_login">Account Login / Status</option>
+                    <option value="otp_login">WhatsApp OTP</option>
+                    <option value="daily_ideas">Daily AI Ideas</option>
+                  </select>
+                  <button class="btn btn-danger btn-sm" id="truncate-notifs-btn">🗑 Truncate Logs</button>
+                </div>
               </div>
               <div class="table-wrap">
                 <table>
@@ -1412,6 +1416,17 @@
         loadQueues();
       } catch (err) { toast(err.message, true); }
     };
+    document.getElementById('truncate-media-btn').onclick = async () => {
+      if (!confirm('Truncate ALL Auto-Pilot generated media records & saved files? This cannot be undone.')) return;
+      try {
+        const res = await api('/api/admin/maintenance/truncate', {
+          method: 'POST',
+          body: JSON.stringify({ target: 'autopilot_media' }),
+        });
+        toast(res.message);
+        loadQueues();
+      } catch (err) { toast(err.message, true); }
+    };
 
     async function loadRevenue() {
       const plan = document.getElementById('rev-plan-filter').value;
@@ -1468,12 +1483,23 @@
             <td><span class="pill pill-primary">${esc(n.category)}</span></td>
             <td><span class="pill pill-cyan">${esc((n.channel || 'fcm').toUpperCase())}</span></td>
             <td><div class="u-name">${esc(n.title)}</div><div class="u-sub">${esc(n.body)}</div></td>
-            <td><span class="pill ${n.status === 'sent' ? 'pill-success' : n.status === 'failed' ? 'pill-danger' : 'pill-muted'}">${esc((n.status || '').toUpperCase())}</span></td>
+            <td><span class="pill ${n.status === 'sent' ? 'pill-success' : n.status === 'failed' ? 'pill-danger' : 'pill-muted'}" title="${esc(n.error_message || '')}">${esc(n.status === 'skipped' ? 'IN-APP ONLY' : (n.status || '').toUpperCase())}</span></td>
           </tr>
         `).join('');
       } catch (err) { toast(err.message, true); }
     }
     document.getElementById('notif-cat-filter').onchange = loadNotifications;
+    document.getElementById('truncate-notifs-btn').onclick = async () => {
+      if (!confirm('Truncate ALL Notification Logs from the database? This cannot be undone.')) return;
+      try {
+        const res = await api('/api/admin/maintenance/truncate', {
+          method: 'POST',
+          body: JSON.stringify({ target: 'notifications' }),
+        });
+        toast(res.message);
+        loadNotifications();
+      } catch (err) { toast(err.message, true); }
+    };
 
     if (getToken()) showApp();
     else showLogin();
