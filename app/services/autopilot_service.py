@@ -19,6 +19,7 @@ import uuid
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import List, Optional, Tuple
+from urllib.parse import urlparse
 
 from sqlalchemy import or_, text
 from sqlalchemy.orm import Session
@@ -382,6 +383,18 @@ def _build_campaign_topics(profile: Optional[BusinessProfile]) -> List[Tuple[str
     ]
 
 
+def _resolve_public_https_base() -> str:
+    pub = (settings.PUBLIC_BASE_URL or "").strip().rstrip("/")
+    if pub.startswith("https://"):
+        return pub
+    redir = (settings.META_REDIRECT_URI or "").strip()
+    if redir.startswith("https://"):
+        parsed = urlparse(redir)
+        if parsed.scheme == "https" and parsed.netloc:
+            return f"https://{parsed.netloc}"
+    return ""
+
+
 def _extract_video_thumbnail(video_path: Path, thumb_path: Path) -> bool:
     try:
         ffmpeg_exe = _resolve_ffmpeg_exe()
@@ -626,64 +639,82 @@ def execute_autopilot_job_by_id(job_id: int) -> None:
         user_media_dir = settings.AUTOPILOT_MEDIA_DIR / f"user_{user.id}"
         user_media_dir.mkdir(parents=True, exist_ok=True)
         token_hex = uuid.uuid4().hex[:12]
+        pub_base = _resolve_public_https_base()
+
+        existing_media = Path(job.media_path) if job.media_path else None
+        has_existing_media = bool(existing_media and existing_media.exists() and existing_media.stat().st_size > 0)
 
         if job.media_type == "video":
-            brand_extra = (
-                f"Tailored specifically for {profile.business_name} ({profile.industry_category}), "
-                f"brand tone: {profile.brand_tone}, target audience: {profile.target_audience}, "
-                f"brand colors: {profile.primary_color} & {profile.secondary_color}."
-                if profile
-                else "High-converting commercial Reel tailored to business."
-            )
-            vid_req = VideoGenerateRequest(
-                campaign_title=job.campaign_title,
-                offer_text=job.offer_text or job.campaign_title,
-                language=lang,
-                aspect_ratio="9:16",
-                duration_seconds=8,
-                generate_audio=True,
-                custom_instructions=f"Auto-Pilot commercial Reel. {brand_extra}",
-            )
-            visual_prompt, _ = build_video_prompt_and_script(profile, vid_req)
-            inter_id, _ = start_omni_video_job(
-                visual_prompt=visual_prompt,
-                aspect_ratio="9:16",
-                duration_seconds=8,
-                resolution=settings.VEO_RESOLUTION,
-            )
-            consume_quota(db, user, "video")
-            quota_consumed_kind = "video"
+            if has_existing_media and existing_media is not None:
+                # Already generated on a prior attempt — skip Gemini & retry Instagram publish directly!
+                final_mp4 = existing_media
+                logger.info("[AutoPilot] Reusing existing video %s for job %s", final_mp4.name, job.id)
+            else:
+                brand_extra = (
+                    f"Tailored specifically for {profile.business_name} ({profile.industry_category}), "
+                    f"brand tone: {profile.brand_tone}, target audience: {profile.target_audience}, "
+                    f"brand colors: {profile.primary_color} & {profile.secondary_color}."
+                    if profile
+                    else "High-converting commercial Reel tailored to business."
+                )
+                vid_req = VideoGenerateRequest(
+                    campaign_title=job.campaign_title,
+                    offer_text=job.offer_text or job.campaign_title,
+                    language=lang,
+                    aspect_ratio="9:16",
+                    duration_seconds=8,
+                    generate_audio=True,
+                    custom_instructions=f"Auto-Pilot commercial Reel. {brand_extra}",
+                )
+                visual_prompt, _ = build_video_prompt_and_script(profile, vid_req)
+                inter_id, _ = start_omni_video_job(
+                    visual_prompt=visual_prompt,
+                    aspect_ratio="9:16",
+                    duration_seconds=8,
+                    resolution=settings.VEO_RESOLUTION,
+                )
+                consume_quota(db, user, "video")
+                quota_consumed_kind = "video"
 
-            deadline = time.time() + 300
-            final_mp4 = user_media_dir / f"ap_video_{job.id}_{token_hex}.mp4"
-            thumb_jpg = user_media_dir / f"ap_video_{job.id}_{token_hex}.jpg"
-            completed = False
-            while time.time() < deadline:
-                time.sleep(8)
-                inter = poll_omni_video_job(inter_id)
-                st = getattr(inter, "status", "in_progress")
-                if st == "completed":
-                    save_omni_video_to_temp(inter, str(final_mp4))
-                    completed = True
-                    break
-                if st not in ("in_progress", "requires_action"):
-                    raise RuntimeError(f"Auto-Pilot video render failed with status: {st}")
+                deadline = time.time() + 300
+                final_mp4 = user_media_dir / f"ap_video_{job.id}_{token_hex}.mp4"
+                thumb_jpg = user_media_dir / f"ap_video_{job.id}_{token_hex}.jpg"
+                completed = False
+                while time.time() < deadline:
+                    time.sleep(8)
+                    inter = poll_omni_video_job(inter_id)
+                    st = getattr(inter, "status", "in_progress")
+                    if st == "completed":
+                        save_omni_video_to_temp(inter, str(final_mp4))
+                        completed = True
+                        break
+                    if st not in ("in_progress", "requires_action"):
+                        raise RuntimeError(f"Auto-Pilot video render failed with status: {st}")
 
-            if not completed:
-                raise TimeoutError("Auto-Pilot video render timed out.")
+                if not completed:
+                    raise TimeoutError("Auto-Pilot video render timed out.")
 
-            logo_path = Path(profile.logo_path) if profile and profile.logo_path else None
-            postprocess_reel_with_ffmpeg(
-                clip_paths=[final_mp4],
-                output_path=final_mp4,
-                logo_path=logo_path if logo_path and logo_path.exists() else None,
-                headline_text=job.campaign_title,
-                cta_text=job.offer_text,
+                logo_path = Path(profile.logo_path) if profile and profile.logo_path else None
+                postprocess_reel_with_ffmpeg(
+                    clip_paths=[final_mp4],
+                    output_path=final_mp4,
+                    logo_path=logo_path if logo_path and logo_path.exists() else None,
+                    headline_text=job.campaign_title,
+                    cta_text=job.offer_text,
+                )
+
+                job.media_path = str(final_mp4)
+                if _extract_video_thumbnail(final_mp4, thumb_jpg):
+                    job.thumbnail_path = str(thumb_jpg)
+                db.commit()
+                # Media is safely saved on disk — do not refund quota if only IG retry happens later
+                quota_consumed_kind = None
+
+            push_image_url = (
+                f"{pub_base}{settings.API_V1_PREFIX}/autopilot/thumb/{job.id}"
+                if pub_base and job.thumbnail_path
+                else None
             )
-
-            job.media_path = str(final_mp4)
-            if _extract_video_thumbnail(final_mp4, thumb_jpg):
-                job.thumbnail_path = str(thumb_jpg)
 
             if cfg_row.video_auto_instagram_post and ig_user_id and ig_token:
                 media_id, permalink = publish_reel_resumable(
@@ -696,6 +727,8 @@ def execute_autopilot_job_by_id(job_id: int) -> None:
                 job.status = "posted"
                 job.instagram_media_id = media_id
                 job.instagram_permalink = permalink
+                job.next_retry_at = None
+                job.error_message = None
                 job.executed_at = datetime.now(timezone.utc)
                 cfg_row.last_run_at = job.executed_at
                 db.commit()
@@ -703,13 +736,16 @@ def execute_autopilot_job_by_id(job_id: int) -> None:
                     db,
                     user.id,
                     category="autopilot_posted",
-                    title="🤖 Auto-Pilot Reel Posted on Instagram!",
-                    body=f"'{job.campaign_title}' was auto-generated with your brand logo & published live on {ig_handle}. View it on your Dashboard!",
+                    title="🚀 Auto-Pilot Reel Posted on Instagram!",
+                    body=f"'{job.campaign_title}' is now LIVE on {ig_handle} Reels & Feed. Tap to view on your Dashboard!",
                     data={"screen": "Home", "autopilot_job_id": job.id, "permalink": permalink or ""},
-                    channel_id="social_publish",
+                    channel_id="instagram_publish",
+                    image=push_image_url,
                 )
             else:
                 job.status = "generated_only"
+                job.next_retry_at = None
+                job.error_message = None
                 job.executed_at = datetime.now(timezone.utc)
                 cfg_row.last_run_at = job.executed_at
                 db.commit()
@@ -722,38 +758,55 @@ def execute_autopilot_job_by_id(job_id: int) -> None:
                     db,
                     user.id,
                     category="video_ready",
-                    title="🤖 Auto-Pilot Video Ready on Dashboard!",
+                    title="🎬 Auto-Pilot Video Ready on Dashboard!",
                     body=f"'{job.campaign_title}' was auto-created with your branding. {vid_reason}",
                     data={"screen": "Home", "autopilot_job_id": job.id},
                     channel_id="video_renders",
+                    image=push_image_url,
                 )
         else:
-            # Auto Poster or Banner
-            banner_req = BannerGenerateRequest(
-                campaign_title=job.campaign_title,
-                offer_text=job.offer_text or job.campaign_title,
-                language=lang,
-                aspect_ratio=job.aspect_ratio if job.aspect_ratio in ("9:16", "1:1", "16:9", "4:5") else "9:16",
-                custom_instructions=(
-                    f"Auto-Pilot luxury promotional {job.media_type} tailored to "
-                    f"{profile.business_name if profile else 'business'} ({profile.industry_category if profile else 'General'})."
-                ),
-            )
-            prompt = build_banner_prompt(profile, banner_req)
-            img_bytes, _ = generate_banner_bytes(prompt=prompt, aspect_ratio=banner_req.aspect_ratio)
-            consume_quota(db, user, "image")
-            quota_consumed_kind = "image"
+            # Auto Poster (4:5 Feed-native portrait) or Banner (16:9 Feed-native landscape)
+            if has_existing_media and existing_media is not None:
+                final_png = existing_media
+                logger.info("[AutoPilot] Reusing existing image %s for job %s", final_png.name, job.id)
+            else:
+                target_ratio = (
+                    job.aspect_ratio
+                    if job.aspect_ratio in ("4:5", "9:16", "1:1", "16:9")
+                    else "4:5"
+                )
+                banner_req = BannerGenerateRequest(
+                    campaign_title=job.campaign_title,
+                    offer_text=job.offer_text or job.campaign_title,
+                    language=lang,
+                    aspect_ratio=target_ratio,
+                    custom_instructions=(
+                        f"Auto-Pilot luxury promotional {job.media_type} tailored to "
+                        f"{profile.business_name if profile else 'business'} ({profile.industry_category if profile else 'General'})."
+                    ),
+                )
+                prompt = build_banner_prompt(profile, banner_req)
+                img_bytes, _ = generate_banner_bytes(prompt=prompt, aspect_ratio=banner_req.aspect_ratio)
+                consume_quota(db, user, "image")
+                quota_consumed_kind = "image"
 
-            final_png = user_media_dir / f"ap_{job.media_type}_{job.id}_{token_hex}.png"
-            final_png.write_bytes(img_bytes)
-            job.media_path = str(final_png)
-            job.thumbnail_path = str(final_png)
+                final_png = user_media_dir / f"ap_{job.media_type}_{job.id}_{token_hex}.png"
+                final_png.write_bytes(img_bytes)
+                job.media_path = str(final_png)
+                job.thumbnail_path = str(final_png)
+                db.commit()
+                quota_consumed_kind = None
+
+            push_image_url = (
+                f"{pub_base}{settings.API_V1_PREFIX}/autopilot/thumb/{job.id}"
+                if pub_base
+                else None
+            )
 
             if cfg_row.image_auto_instagram_post and ig_user_id and ig_token:
                 jpg_path = settings.TEMP_IG_DIR / f"ap_{token_hex}.jpg"
                 temp_files.append(jpg_path)
                 convert_to_instagram_jpeg(final_png, jpg_path)
-                pub_base = settings.PUBLIC_BASE_URL.strip().rstrip("/")
                 public_temp_url = (
                     f"{pub_base}{settings.API_V1_PREFIX}/instagram/temp/{jpg_path.name}"
                     if pub_base.startswith("https://")
@@ -771,6 +824,8 @@ def execute_autopilot_job_by_id(job_id: int) -> None:
                 job.status = "posted"
                 job.instagram_media_id = media_id
                 job.instagram_permalink = permalink
+                job.next_retry_at = None
+                job.error_message = None
                 job.executed_at = datetime.now(timezone.utc)
                 cfg_row.last_run_at = job.executed_at
                 db.commit()
@@ -778,13 +833,16 @@ def execute_autopilot_job_by_id(job_id: int) -> None:
                     db,
                     user.id,
                     category="autopilot_posted",
-                    title=f"🤖 Auto-Pilot {job.media_type.title()} Live on Instagram!",
-                    body=f"'{job.campaign_title}' was auto-designed & posted to {ig_handle} ({placement}). View it on your Dashboard!",
+                    title=f"🚀 Auto-Pilot {job.media_type.title()} Posted on Instagram!",
+                    body=f"'{job.campaign_title}' is now LIVE on {ig_handle} ({placement}). Tap to view on your Dashboard!",
                     data={"screen": "Home", "autopilot_job_id": job.id, "permalink": permalink or ""},
-                    channel_id="social_publish",
+                    channel_id="instagram_publish",
+                    image=push_image_url,
                 )
             else:
                 job.status = "generated_only"
+                job.next_retry_at = None
+                job.error_message = None
                 job.executed_at = datetime.now(timezone.utc)
                 cfg_row.last_run_at = job.executed_at
                 db.commit()
@@ -797,10 +855,11 @@ def execute_autopilot_job_by_id(job_id: int) -> None:
                     db,
                     user.id,
                     category="poster_ready",
-                    title=f"🤖 Auto-Pilot {job.media_type.title()} Ready on Dashboard!",
+                    title=f"🖼️ Auto-Pilot {job.media_type.title()} Ready on Dashboard!",
                     body=f"'{job.campaign_title}' was auto-generated. {img_reason}",
                     data={"screen": "Home", "autopilot_job_id": job.id},
                     channel_id="adcraft_default",
+                    image=push_image_url,
                 )
 
     except Exception as exc:
@@ -973,11 +1032,11 @@ def enqueue_due_autopilot_jobs() -> int:
                 if (sub.images_limit - sub.images_used) > 0:
                     idx = cfg_row.image_run_index or 0
                     if want_posters and want_banners:
-                        mtype, ratio = ("banner", "16:9") if idx % 2 == 1 else ("poster", "9:16")
+                        mtype, ratio = ("banner", "16:9") if idx % 2 == 1 else ("poster", "4:5")
                     elif want_banners:
                         mtype, ratio = ("banner", "16:9")
                     else:
-                        mtype, ratio = ("poster", "9:16")
+                        mtype, ratio = ("poster", "4:5")
 
                     title, offer = topics[(idx + 2) % len(topics)]
                     job = ScheduledAutoPost(
