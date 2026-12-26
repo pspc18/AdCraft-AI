@@ -23,6 +23,7 @@ from app.schemas import (
     OfferSuggestionItem,
     OfferSuggestionsRequest,
     OfferSuggestionsResponse,
+    RefineAdScriptRequest,
     ScriptScene,
     VideoGenerateRequest,
 )
@@ -705,9 +706,31 @@ def generate_ad_script(
     city = profile.store_address if profile and profile.store_address else "India"
     tone = profile.brand_tone if profile else "Energetic"
 
-    num_clips = max(1, min(4, round(int(req.duration_seconds or 24) / 8)))
+    num_clips = max(1, min(3, round(int(req.duration_seconds or 24) / 8)))
     total_duration = num_clips * 8
     time_ranges = [f"{i * 8}-{(i + 1) * 8}s" for i in range(num_clips)]
+
+    style_directives = {
+        "ugc_voiceover": (
+            "AD STYLE — UGC PRESENTER + SYNCHRONIZED VOICEOVER (proven high-trust creator format): "
+            "Feature ONE charismatic, natural Indian creator/founder standing inside a bright, authentic real-world "
+            f"{industry} studio/storefront looking directly into the camera lens with expressive hand gestures, genuine smile, "
+            "warm natural daylight + subtle brand-colored bokeh, speaking directly to the viewer with crisp lip-sync and upbeat background music."
+        ),
+        "host_product": (
+            "AD STYLE — CONFIDENT HOST + CINEMATIC PRODUCT SHOWCASE (proven hybrid conversion format): "
+            f"Open with a sharp, confident Indian brand host inside a sleek {industry} showroom introducing the story, "
+            "then cut seamlessly into jaw-dropping slow-motion 360-degree macro studio close-ups of the hero product/service "
+            "under dramatic studio rim lighting, showing real craftsmanship and tangible results before closing with the host's confident CTA."
+        ),
+        "pure_cinematic": (
+            "AD STYLE — PURE CINEMATIC COMMERCIAL FILM (Apple/Nike/luxury TVC caliber — ZERO talking presenter on camera!): "
+            f"100% breathtaking commercial cinematography for {industry}: sweeping slow-motion architectural/studio camera dollies, "
+            "luminous rim light sweeps, ultra-sharp macro hero product/experience shots, stylized match-cuts, and a deep resonant "
+            "commercial voiceover narrator over lush cinematic sound design and swelling modern score."
+        ),
+    }
+    chosen_style_brief = style_directives.get(req.ad_style, style_directives["ugc_voiceover"])
 
     system_instruction = (
         "You are an elite, award-winning Indian & Global Commercial Ad Film Director (Ogilvy / Cred / Zomato / Apple caliber) "
@@ -770,11 +793,12 @@ def generate_ad_script(
         f"Brand Tone: {tone}\n"
         f"Target Audience: {audience}\n"
         f"Location/Market: {city}\n"
+        f"Selected Commercial Video Style: {chosen_style_brief}\n"
         f"Product / Campaign Context (DO NOT read this label verbatim as speech!): {req.campaign_title}\n"
         f"Key Offer / Benefit to weave in naturally: {req.offer_text}\n"
         f"Target Spoken Language: {req.language}\n"
         f"Required Structure: EXACTLY {num_clips} continuous 8-second clips ({total_duration}s total), EACH clip with 23-28 spoken words (~7.2s continuous voiceover)\n"
-        f"Director & Creative Angle Brief: {_strip_hex_and_meta(req.custom_instructions) or 'Pick the sharpest competitor-beating creative angle for this brand.'}\n"
+        f"User Prompt / Idea: {_strip_hex_and_meta(req.custom_instructions) or 'Craft the highest-converting commercial script tailored specifically to this business category and style.'}\n"
     )
 
     response = client.models.generate_content(
@@ -909,6 +933,124 @@ def generate_ad_script(
             hashtags=["#SmartUpgrade", "#ReelsIndia", "#BrandStory", "#BusinessGrowth"],
             model_used=settings.GEMINI_TEXT_MODEL,
         )
+
+
+def refine_ad_script(
+    profile: Optional[BusinessProfile],
+    req: RefineAdScriptRequest,
+) -> AdScriptGenerateResponse:
+    """
+    Prompt-based AI script editor: takes an existing generated multi-scene script and
+    applies the user's natural-language edit instruction (e.g. 'Make it funnier',
+    'Add Flat 40% Off', 'Switch to Hindi', 'Focus on home delivery') while preserving
+    exact 8s scene structure, ~7.2s continuous voiceover pacing, and locked continuity.
+    """
+    client = _get_genai_client()
+    brand = profile.business_name if profile else "Your Brand"
+    industry = profile.industry_category if profile else "Modern Business"
+    primary_name = _hex_to_color_name(profile.primary_color if profile else "#8B5CF6", "royal violet")
+    secondary_name = _hex_to_color_name(profile.secondary_color if profile else "#22D3EE", "luminous cyan")
+    num_clips = len(req.scenes)
+
+    existing_json = json.dumps(
+        {
+            "headline": req.headline,
+            "continuity_bible": req.continuity_bible,
+            "scenes": [s.model_dump() for s in req.scenes],
+            "instagram_caption": req.instagram_caption,
+            "hashtags": req.hashtags,
+        },
+        ensure_ascii=False,
+    )
+
+    system_instruction = (
+        "You are an elite Commercial Ad Film Director editing an existing multi-scene 9:16 video script "
+        "strictly according to the user's new edit prompt.\n\n"
+        "STRICT EDITING RULES:\n"
+        f"1. Keep EXACTLY {num_clips} continuous 8-second scenes ({', '.join(s.time_range for s in req.scenes)}).\n"
+        "2. Apply the user's edit instruction thoroughly and creatively (if they ask for a different language like Hindi/Hinglish/English, "
+        "rewrite all spoken_line and instagram_caption into that exact requested language; if they ask to add an offer, change tone, "
+        "or tweak a specific scene, apply it cleanly while keeping the rest cohesive!).\n"
+        "3. Every 8s scene MUST keep 23–28 natural spoken words (~7.2s continuous speech, zero awkward silence) and updated 'veo_clip_prompt' "
+        "quoting the revised spoken_line with continuous 0.2s–7.6s delivery.\n"
+        "4. ZERO hex color codes (use natural color names) and ZERO generic clichés ('Stop scrolling', 'Are you tired of', 'Limited time offer').\n\n"
+        "Return a valid JSON object with keys: headline, hook, alt_hooks (3 items), strategic_edge, hook_psychology, "
+        "continuity_bible, voiceover_script, scenes (exact same count), veo_visual_prompt, instagram_caption, hashtags."
+    )
+
+    user_prompt = (
+        f"Brand: {brand} ({industry}) | Palette: {primary_name} & {secondary_name} | Ad Style: {req.ad_style}\n"
+        f"Default Language: {req.language}\n"
+        f"CURRENT SCRIPT JSON:\n{existing_json}\n\n"
+        f"USER EDIT INSTRUCTION:\n{req.edit_instruction.strip()}\n"
+    )
+
+    response = client.models.generate_content(
+        model=settings.GEMINI_TEXT_MODEL,
+        contents=user_prompt,
+        config=types.GenerateContentConfig(
+            system_instruction=system_instruction,
+            response_mime_type="application/json",
+            temperature=0.75,
+        ),
+    )
+
+    raw = (response.text or "").strip()
+    parsed: Dict[str, Any] = json.loads(raw)
+    raw_scenes = parsed.get("scenes") or []
+    continuity = _HEX_PATTERN.sub("", str(parsed.get("continuity_bible") or req.continuity_bible)).strip()
+
+    refined_scenes: List[ScriptScene] = []
+    for idx, s in enumerate(raw_scenes[:num_clips]):
+        if not isinstance(s, dict):
+            continue
+        orig = req.scenes[idx] if idx < len(req.scenes) else req.scenes[-1]
+        tr = str(s.get("time_range") or orig.time_range).strip()
+        role = str(s.get("role") or orig.role or f"SCENE {idx + 1}").strip().upper()
+        visual = _HEX_PATTERN.sub("", str(s.get("visual") or orig.visual)).strip()
+        spoken = str(s.get("spoken_line") or orig.spoken_line).strip()
+        on_screen = str(s.get("on_screen_text") or orig.on_screen_text).strip()[:44]
+        audio_cue = str(s.get("audio_cue") or orig.audio_cue).strip()[:85]
+        clip_prompt = _HEX_PATTERN.sub("", str(s.get("veo_clip_prompt") or "")).strip()
+        if not clip_prompt:
+            clip_prompt = (
+                f"Vertical 9:16 8-second commercial shot ({tr}) for {brand}. {continuity} {visual} "
+                f'Continuous energetic voiceover from 0.2s through 7.6s with zero silent pauses: "{spoken}".'
+            )
+        refined_scenes.append(
+            ScriptScene(
+                scene_number=idx + 1,
+                time_range=tr,
+                role=role,
+                visual=visual,
+                spoken_line=spoken,
+                on_screen_text=on_screen,
+                audio_cue=audio_cue,
+                veo_clip_prompt=clip_prompt,
+            )
+        )
+
+    if not refined_scenes:
+        refined_scenes = req.scenes
+
+    combined_vo = str(parsed.get("voiceover_script") or "").strip() or " ".join(
+        sc.spoken_line for sc in refined_scenes if sc.spoken_line
+    )
+    return AdScriptGenerateResponse(
+        headline=str(parsed.get("headline") or req.headline or f"{brand} Ad").strip(),
+        hook=str(parsed.get("hook") or refined_scenes[0].spoken_line).strip(),
+        alt_hooks=[str(h).strip() for h in parsed.get("alt_hooks", []) if str(h).strip()][:3],
+        strategic_edge=str(parsed.get("strategic_edge") or "").strip()[:220],
+        hook_psychology=str(parsed.get("hook_psychology") or "").strip()[:60],
+        continuity_bible=continuity,
+        clip_duration_seconds=8,
+        voiceover_script=combined_vo,
+        scenes=refined_scenes,
+        veo_visual_prompt=_HEX_PATTERN.sub("", str(parsed.get("veo_visual_prompt") or "")).strip(),
+        instagram_caption=str(parsed.get("instagram_caption") or req.instagram_caption).strip(),
+        hashtags=[str(h) for h in parsed.get("hashtags", req.hashtags) if h],
+        model_used=settings.GEMINI_TEXT_MODEL,
+    )
 
 
 def build_video_prompt_and_script(

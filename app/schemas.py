@@ -192,6 +192,7 @@ class AdScriptGenerateRequest(BaseModel):
     offer_text: str = Field(..., min_length=2, max_length=200)
     language: Literal["Hindi", "Hinglish", "English"] = "Hinglish"
     duration_seconds: int = Field(default=24, ge=8, le=64)
+    ad_style: Literal["ugc_voiceover", "host_product", "pure_cinematic"] = "ugc_voiceover"
     custom_instructions: str = Field(default="", max_length=1400)
 
 
@@ -204,6 +205,17 @@ class ScriptScene(BaseModel):
     on_screen_text: str = ""
     audio_cue: str = ""
     veo_clip_prompt: str = ""
+
+
+class RefineAdScriptRequest(BaseModel):
+    headline: str = Field(default="", max_length=140)
+    continuity_bible: str = Field(default="", max_length=1000)
+    scenes: List[ScriptScene] = Field(..., min_length=1, max_length=4)
+    instagram_caption: str = Field(default="", max_length=1200)
+    hashtags: List[str] = Field(default_factory=list)
+    language: Literal["Hindi", "Hinglish", "English"] = "Hinglish"
+    ad_style: Literal["ugc_voiceover", "host_product", "pure_cinematic"] = "ugc_voiceover"
+    edit_instruction: str = Field(..., min_length=2, max_length=600)
 
 
 class AdScriptGenerateResponse(BaseModel):

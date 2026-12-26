@@ -19,6 +19,7 @@ from app.schemas import (
     AdScriptGenerateRequest,
     AdScriptGenerateResponse,
     BannerGenerateRequest,
+    RefineAdScriptRequest,
     VideoGenerateRequest,
     VideoJobCreateResponse,
     VideoJobStatusResponse,
@@ -42,6 +43,7 @@ from app.services.gemini_service import (
     get_cached_ad_script,
     poll_omni_video_job,
     poll_veo_video_operation,
+    refine_ad_script,
     save_omni_video_to_temp,
     start_omni_video_job,
     start_veo_video_job,
@@ -205,6 +207,38 @@ def create_ad_script(
         ) from exc
     finally:
         _release_ai_slot(current_user.id, "script", failed=failed)
+
+
+@router.post("/script/refine", response_model=AdScriptGenerateResponse)
+def refine_existing_ad_script(
+    payload: RefineAdScriptRequest,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> AdScriptGenerateResponse:
+    """
+    Edits an existing AI-generated video script using a natural-language user prompt
+    (e.g. 'Make it punchier', 'Add 40% Off', 'Switch to Hindi').
+    """
+    profile = _get_user_profile(current_user.id, db)
+    _acquire_ai_slot(current_user.id, "script_refine", 4)
+    failed = False
+    try:
+        return refine_ad_script(profile, payload)
+    except RuntimeError as exc:
+        failed = True
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=str(exc),
+        ) from exc
+    except Exception as exc:
+        failed = True
+        logger.exception("Ad script refine failed")
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=f"Could not refine script: {exc}",
+        ) from exc
+    finally:
+        _release_ai_slot(current_user.id, "script_refine", failed=failed)
 
 
 @router.post("/banner")
