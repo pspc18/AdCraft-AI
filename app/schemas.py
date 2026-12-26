@@ -184,21 +184,29 @@ class VideoJobStatusResponse(BaseModel):
 
 class AdScriptGenerateRequest(BaseModel):
     campaign_title: str = Field(..., min_length=2, max_length=120)
-    offer_text: str = Field(..., min_length=2, max_length=160)
+    offer_text: str = Field(..., min_length=2, max_length=200)
     language: Literal["Hindi", "Hinglish", "English"] = "Hinglish"
-    duration_seconds: Literal[8, 15, 30] = 15
-    custom_instructions: str = Field(default="", max_length=500)
+    duration_seconds: int = Field(default=24, ge=8, le=64)
+    custom_instructions: str = Field(default="", max_length=1400)
 
 
 class ScriptScene(BaseModel):
+    scene_number: int = 1
     time_range: str
+    role: str = ""
     visual: str
     spoken_line: str
+    on_screen_text: str = ""
+    audio_cue: str = ""
+    veo_clip_prompt: str = ""
 
 
 class AdScriptGenerateResponse(BaseModel):
     headline: str
     hook: str
+    alt_hooks: List[str] = Field(default_factory=list)
+    continuity_bible: str = ""
+    clip_duration_seconds: int = 8
     voiceover_script: str
     scenes: List[ScriptScene]
     veo_visual_prompt: str

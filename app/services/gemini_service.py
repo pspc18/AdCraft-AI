@@ -685,8 +685,10 @@ def generate_ad_script(
     req: AdScriptGenerateRequest,
 ) -> AdScriptGenerateResponse:
     """
-    Generates a complete, production-ready Ad Script package (Hook, 4-Beat Scenes,
-    Voiceover Script, Veo Visual Prompt, Instagram Caption, and Hashtags).
+    200-IQ Commercial Film Director & Performance Copywriter:
+    Splits the commercial into exact 8-second Veo-ready scenes (`0-8s`, `8-16s`,
+    `16-24s`, `24-32s`) sharing one locked Continuity Bible so individual 8s
+    clips stitch seamlessly into a single cohesive ad video.
     Serves from 30-minute TTL cache when identical inputs are requested.
     """
     cached = get_cached_ad_script(profile, req)
@@ -694,32 +696,70 @@ def generate_ad_script(
         return cached
 
     client = _get_genai_client()
-    biz_ctx = _format_business_context(profile)
+    brand = profile.business_name if profile else "Your Brand"
+    industry = profile.industry_category if profile else "Modern Business"
+    primary_name = _hex_to_color_name(profile.primary_color if profile else "#8B5CF6", "royal violet")
+    secondary_name = _hex_to_color_name(profile.secondary_color if profile else "#22D3EE", "luminous cyan")
+    tagline = profile.tagline if profile and profile.tagline else "N/A"
+    audience = profile.target_audience if profile else "Modern Customers"
+    city = profile.store_address if profile and profile.store_address else "India"
+    tone = profile.brand_tone if profile else "Energetic"
+
+    num_clips = max(1, min(4, round(int(req.duration_seconds or 24) / 8)))
+    total_duration = num_clips * 8
+    time_ranges = [f"{i * 8}-{(i + 1) * 8}s" for i in range(num_clips)]
 
     system_instruction = (
-        "You are an award-winning Indian performance marketing copywriter and Reels director. "
-        "Given a business profile and short campaign inputs, create a complete commercial ad script "
-        "tailored for Instagram Reels and Google Veo video generation.\n"
-        "Return a valid JSON object with these exact keys:\n"
-        '- "headline": Short punchy ad headline (max 8 words)\n'
-        '- "hook": Attention-grabbing opening 2-second hook line in the requested language\n'
-        '- "voiceover_script": Full natural spoken voiceover script in the requested language\n'
-        '- "scenes": Array of 4 objects, each with keys "time_range" (e.g. "0-2s"), '
-        '"visual" (English cinematic camera/lighting direction), and "spoken_line" (line in requested language)\n'
-        '- "veo_visual_prompt": A single cohesive 9:16 vertical Google Veo video generation prompt '
-        "(120-160 words in English) describing all 4 beats, store setting, presenter, LED offer board, "
-        "lighting, and brand colors\n"
-        '- "instagram_caption": High-converting Instagram post caption with CTA in the requested language\n'
-        '- "hashtags": Array of 6-8 relevant Instagram hashtags (strings starting with #)'
+        "You are a 200-IQ Commercial Film Director and Performance Marketing Strategist creating high-converting "
+        "multi-scene vertical 9:16 video ads engineered specifically for 8-second AI video clip generation (Google Veo 3) "
+        "that will later be combined/stitched into one seamless commercial.\n\n"
+        "STRATEGIC THINKING BEFORE WRITING:\n"
+        "1. Understand the brand identity, target audience pain points, and what top competitors offer.\n"
+        "2. Lock ONE cohesive 'continuity_bible' (exact presenter age/style/wardrobe, store/studio environment, "
+        "lighting mood, and color harmony using natural color names — NEVER hex codes like #8B5CF6) so every 8-second "
+        "clip visually matches when combined together.\n"
+        f"3. Structure EXACTLY {num_clips} scenes of 8 seconds each ({', '.join(time_ranges)}). "
+        "Each 8-second scene MUST have:\n"
+        "   - A clear narrative role (e.g., SCROLL-STOP HOOK, PROBLEM & AGITATE, SOLUTION & PROOF, IRRESISTIBLE OFFER & CTA)\n"
+        "   - Natural lip-sync paced spoken_line of STRICTLY 14-22 words in the requested language so a real human "
+        "presenter speaks it comfortably within 8 seconds without rushing.\n"
+        "   - Seamless narrative flow from the end of Scene N into Scene N+1.\n"
+        "   - A standalone 'veo_clip_prompt' (75-110 words in English) embedding the Continuity Bible, exact camera move, "
+        'presenter action, exact quoted spoken_line, lighting, and natural color names (ZERO hex codes!).\n\n'
+        "Return a valid JSON object with these EXACT keys:\n"
+        '- "headline": Short punchy campaign headline (3-7 words)\n'
+        '- "hook": The winning 1.5-second opening hook line in the requested language\n'
+        '- "alt_hooks": Array of 3 distinct alternate viral opening hook lines in the requested language\n'
+        '- "continuity_bible": 1 concise paragraph (25-45 words in English) locking the presenter appearance, outfit, '
+        "environment, camera look, and color palette across all 8s clips (ZERO hex codes)\n"
+        '- "voiceover_script": Full combined spoken voiceover combining all scenes smoothly in the requested language\n'
+        f'- "scenes": Array of EXACTLY {num_clips} objects, each with:\n'
+        '    - "scene_number": 1-based integer\n'
+        '    - "time_range": exact 8s window ("0-8s", "8-16s", etc.)\n'
+        '    - "role": Short uppercase scene role (e.g., "SCROLL-STOP HOOK", "SOLUTION & DEMO", "OFFER & CTA")\n'
+        '    - "visual": Crisp English camera/lighting/action direction (18-30 words, ZERO hex codes)\n'
+        '    - "spoken_line": Natural 14-22 word spoken dialogue in requested language\n'
+        '    - "on_screen_text": Bold kinetic caption overlay (3-6 words max)\n'
+        '    - "audio_cue": Music/SFX transition cue (e.g., "Subtle bass riser + whoosh cut")\n'
+        '    - "veo_clip_prompt": Standalone 8s Google Veo prompt incorporating the continuity_bible and exact quoted spoken_line\n'
+        '- "veo_visual_prompt": Combined master 9:16 video prompt summarizing the full multi-scene commercial (120-160 words, ZERO hex codes)\n'
+        '- "instagram_caption": High-converting Instagram caption with CTA in the requested language\n'
+        '- "hashtags": Array of 6-8 relevant hashtags starting with #'
     )
 
     user_prompt = (
-        f"Business Profile:\n{biz_ctx}\n"
-        f"Campaign Title: {req.campaign_title}\n"
-        f"Offer/Discount: {req.offer_text}\n"
+        f"Brand Name: {brand}\n"
+        f"Industry: {industry}\n"
+        f"Tagline: {tagline}\n"
+        f"Brand Color Mood: {primary_name} and {secondary_name}\n"
+        f"Brand Tone: {tone}\n"
+        f"Target Audience: {audience}\n"
+        f"Location/Market: {city}\n"
+        f"Campaign / Product Focus: {req.campaign_title}\n"
+        f"Primary Offer / Value Hook: {req.offer_text}\n"
         f"Target Language: {req.language}\n"
-        f"Target Duration: {req.duration_seconds} seconds\n"
-        f"Extra Instructions: {req.custom_instructions or 'None'}\n"
+        f"Scene Architecture: {num_clips} clips x 8 seconds = {total_duration} seconds total\n"
+        f"Creative Brief & Multi-Objective Instructions: {_strip_hex_and_meta(req.custom_instructions) or 'None'}\n"
     )
 
     response = client.models.generate_content(
@@ -728,29 +768,60 @@ def generate_ad_script(
         config=types.GenerateContentConfig(
             system_instruction=system_instruction,
             response_mime_type="application/json",
-            temperature=0.7,
+            temperature=0.75,
         ),
     )
 
     raw = (response.text or "").strip()
     try:
         parsed: Dict[str, Any] = json.loads(raw)
-        scenes = [
-            ScriptScene(
-                time_range=str(s.get("time_range", "")),
-                visual=str(s.get("visual", "")),
-                spoken_line=str(s.get("spoken_line", "")),
+        raw_scenes = parsed.get("scenes") or []
+        scenes: List[ScriptScene] = []
+        default_roles = ["SCROLL-STOP HOOK", "SOLUTION & DEMO", "PROOF & VALUE", "OFFER & CTA"]
+        for idx, s in enumerate(raw_scenes[:num_clips]):
+            if not isinstance(s, dict):
+                continue
+            tr = str(s.get("time_range") or f"{idx * 8}-{(idx + 1) * 8}s").strip()
+            role = str(s.get("role") or default_roles[min(idx, len(default_roles) - 1)]).strip().upper()
+            visual = _HEX_PATTERN.sub("", str(s.get("visual") or "")).strip()
+            spoken = str(s.get("spoken_line") or "").strip()
+            on_screen = str(s.get("on_screen_text") or "").strip()[:48]
+            audio_cue = str(s.get("audio_cue") or "").strip()[:80]
+            clip_prompt = _HEX_PATTERN.sub("", str(s.get("veo_clip_prompt") or "")).strip()
+            if not clip_prompt:
+                clip_prompt = (
+                    f"Vertical 9:16 8-second commercial clip ({tr}) for {brand}. {visual} "
+                    f'Presenter speaks naturally: "{spoken}". Color harmony of {primary_name} and {secondary_name}.'
+                )
+            scenes.append(
+                ScriptScene(
+                    scene_number=idx + 1,
+                    time_range=tr,
+                    role=role,
+                    visual=visual,
+                    spoken_line=spoken,
+                    on_screen_text=on_screen,
+                    audio_cue=audio_cue,
+                    veo_clip_prompt=clip_prompt,
+                )
             )
-            for s in parsed.get("scenes", [])
-            if isinstance(s, dict)
-        ]
+
         hashtags = [str(h) for h in parsed.get("hashtags", []) if h]
+        alt_hooks = [str(h).strip() for h in parsed.get("alt_hooks", []) if str(h).strip()][:3]
+        continuity = _HEX_PATTERN.sub("", str(parsed.get("continuity_bible") or "")).strip()
+        combined_vo = str(parsed.get("voiceover_script") or "").strip()
+        if not combined_vo and scenes:
+            combined_vo = " ".join(sc.spoken_line for sc in scenes if sc.spoken_line).strip()
+
         result_obj = AdScriptGenerateResponse(
             headline=str(parsed.get("headline", req.campaign_title)).strip(),
-            hook=str(parsed.get("hook", "")).strip(),
-            voiceover_script=str(parsed.get("voiceover_script", "")).strip(),
+            hook=str(parsed.get("hook") or (scenes[0].spoken_line if scenes else "")).strip(),
+            alt_hooks=alt_hooks,
+            continuity_bible=continuity,
+            clip_duration_seconds=8,
+            voiceover_script=combined_vo,
             scenes=scenes,
-            veo_visual_prompt=str(parsed.get("veo_visual_prompt", "")).strip(),
+            veo_visual_prompt=_HEX_PATTERN.sub("", str(parsed.get("veo_visual_prompt", ""))).strip(),
             instagram_caption=str(parsed.get("instagram_caption", "")).strip(),
             hashtags=hashtags,
             model_used=settings.GEMINI_TEXT_MODEL,
@@ -759,29 +830,46 @@ def generate_ad_script(
         return result_obj
     except Exception as exc:
         logger.warning("Failed to parse structured ad script JSON: %s", exc)
-        brand = profile.business_name if profile else "our store"
+        fallback_scenes = [
+            ScriptScene(
+                scene_number=1,
+                time_range="0-8s",
+                role="SCROLL-STOP HOOK",
+                visual=f"Cinematic vertical dolly-in inside {brand} with {primary_name} ambient glow and confident presenter.",
+                spoken_line=f"Stop scrolling! {req.campaign_title} is finally live at {brand} with {req.offer_text}.",
+                on_screen_text=req.campaign_title[:36],
+                audio_cue="Punchy bass drop + upbeat commercial beat",
+                veo_clip_prompt=f"9:16 8s commercial clip for {brand}. Confident presenter speaks directly to camera with {primary_name} and {secondary_name} studio lighting.",
+            ),
+            ScriptScene(
+                scene_number=2,
+                time_range="8-16s",
+                role="OFFER & CTA",
+                visual=f"Smooth close-up showcase of flagship {industry} experience at {brand} ending on clean CTA screen.",
+                spoken_line=f"Upgrade today with {req.offer_text} — tap now or visit {brand} before slots fill up!",
+                on_screen_text=req.offer_text[:36],
+                audio_cue="Warm synth swell + crisp CTA chime",
+                veo_clip_prompt=f"9:16 8s closing commercial clip for {brand} matching prior presenter and {primary_name} lighting.",
+            ),
+        ][:num_clips]
         return AdScriptGenerateResponse(
             headline=req.campaign_title,
-            hook=f"{req.campaign_title} is live at {brand}!",
-            voiceover_script=f"{req.campaign_title}! {req.offer_text} — visit {brand} today!",
-            scenes=[
-                ScriptScene(
-                    time_range="0-2s",
-                    visual=f"Cinematic dolly-in into {brand} storefront with warm lights.",
-                    spoken_line=f"{req.campaign_title} aa gaya hai!",
-                ),
-                ScriptScene(
-                    time_range="2-6s",
-                    visual=f"Indian presenter gesturing toward bold LED board showing {req.offer_text}.",
-                    spoken_line=f"Paayein {req.offer_text} sabhi collections par.",
-                ),
+            hook=fallback_scenes[0].spoken_line,
+            alt_hooks=[
+                f"Wait — are you still missing out on {req.campaign_title}?",
+                f"Here is why smart buyers are switching to {brand} this week!",
+                f"{req.offer_text} — limited time drop at {brand}!",
             ],
+            continuity_bible=f"Same charismatic Indian presenter in smart-casual attire inside a bright {brand} studio with {primary_name} and {secondary_name} key lighting across every 8-second clip.",
+            clip_duration_seconds=8,
+            voiceover_script=" ".join(s.spoken_line for s in fallback_scenes),
+            scenes=fallback_scenes,
             veo_visual_prompt=(
                 f"Vertical 9:16 cinematic commercial Reel for {brand}, highlighting "
                 f"{req.campaign_title} with {req.offer_text}, warm studio lighting, Indian presenter."
             ),
             instagram_caption=f"{req.campaign_title} — {req.offer_text}! Visit {brand} today.",
-            hashtags=["#Sale", "#ReelsIndia", "#PromoOffer", "#ShopNow"],
+            hashtags=["#AdCraftAI", "#ReelsIndia", "#PromoOffer", "#ShopNow"],
             model_used=settings.GEMINI_TEXT_MODEL,
         )
 
