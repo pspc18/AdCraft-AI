@@ -53,19 +53,22 @@ def save_autopilot_settings(
     row.auto_banner_enabled = payload.auto_banner_enabled
     row.auto_instagram_post = payload.auto_instagram_post
 
-    # Save separate Video schedule (normalized to d-m-Y & 12h AM/PM)
+    # Save separate Video schedule (normalized to d-m-Y & 12h AM/PM) + own IG Auto-Post flag
     row.video_schedule_mode = payload.video_schedule_mode
     row.video_preferred_date = normalize_date_dmy(payload.video_preferred_date)
     row.video_preferred_time = normalize_time_12h(payload.video_preferred_time, 19, 0)
     row.video_repeat_cadence = payload.video_repeat_cadence
+    row.video_auto_instagram_post = payload.video_auto_instagram_post
 
-    # Save separate Images (Poster/Banner) schedule (normalized to d-m-Y & 12h AM/PM)
+    # Save separate Images (Poster/Banner) schedule (normalized to d-m-Y & 12h AM/PM) + own IG Auto-Post flag
     row.image_schedule_mode = payload.image_schedule_mode
     row.image_preferred_date = normalize_date_dmy(payload.image_preferred_date)
     row.image_preferred_time = normalize_time_12h(payload.image_preferred_time, 11, 30)
     row.image_repeat_cadence = payload.image_repeat_cadence
+    row.image_auto_instagram_post = payload.image_auto_instagram_post
 
     # Keep legacy columns mirrored cleanly
+    row.auto_instagram_post = bool(payload.video_auto_instagram_post or payload.image_auto_instagram_post)
     row.schedule_mode = row.video_schedule_mode
     row.preferred_date = row.video_preferred_date
     row.preferred_time = row.video_preferred_time

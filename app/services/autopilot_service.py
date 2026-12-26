@@ -84,10 +84,12 @@ def ensure_autopilot_columns() -> None:
         "video_preferred_date": "VARCHAR(20) NOT NULL DEFAULT ''",
         "video_preferred_time": "VARCHAR(16) NOT NULL DEFAULT '07:00 PM'",
         "video_repeat_cadence": "VARCHAR(20) NOT NULL DEFAULT 'every_2_days'",
+        "video_auto_instagram_post": "BOOLEAN NOT NULL DEFAULT 1",
         "image_schedule_mode": "VARCHAR(20) NOT NULL DEFAULT 'auto'",
         "image_preferred_date": "VARCHAR(20) NOT NULL DEFAULT ''",
         "image_preferred_time": "VARCHAR(16) NOT NULL DEFAULT '11:30 AM'",
         "image_repeat_cadence": "VARCHAR(20) NOT NULL DEFAULT 'daily'",
+        "image_auto_instagram_post": "BOOLEAN NOT NULL DEFAULT 1",
     }
     try:
         with engine.begin() as conn:
@@ -210,10 +212,12 @@ def get_or_create_autopilot_settings(db: Session, user_id: int) -> AutoPilotSett
             video_preferred_date=tomorrow_dmy,
             video_preferred_time="07:00 PM",
             video_repeat_cadence="every_2_days",
+            video_auto_instagram_post=True,
             image_schedule_mode="auto",
             image_preferred_date=tomorrow_dmy,
             image_preferred_time="11:30 AM",
             image_repeat_cadence="daily",
+            image_auto_instagram_post=True,
             timezone_name="Asia/Kolkata",
         )
         db.add(row)
@@ -468,10 +472,12 @@ def build_autopilot_overview(
             video_preferred_date=normalize_date_dmy(cfg_row.video_preferred_date or cfg_row.preferred_date or ""),
             video_preferred_time=normalize_time_12h(cfg_row.video_preferred_time or cfg_row.preferred_time or "07:00 PM", 19, 0),
             video_repeat_cadence=v_cadence,
+            video_auto_instagram_post=bool(cfg_row.video_auto_instagram_post),
             image_schedule_mode="custom" if cfg_row.image_schedule_mode == "custom" else "auto",
             image_preferred_date=normalize_date_dmy(cfg_row.image_preferred_date or cfg_row.preferred_date or ""),
             image_preferred_time=normalize_time_12h(cfg_row.image_preferred_time or "11:30 AM", 11, 30),
             image_repeat_cadence=i_cadence,
+            image_auto_instagram_post=bool(cfg_row.image_auto_instagram_post),
             timezone_name=cfg_row.timezone_name or "Asia/Kolkata",
         ),
         instagram_connected=ig_connected,
@@ -494,7 +500,11 @@ def build_autopilot_overview(
                 scheduled_for=j.scheduled_for,
                 scheduled_ist_label=format_ist_label(j.scheduled_for),
                 status=j.status,
-                auto_post_instagram=bool(cfg_row.auto_instagram_post),
+                auto_post_instagram=(
+                    bool(cfg_row.video_auto_instagram_post)
+                    if j.media_type == "video"
+                    else bool(cfg_row.image_auto_instagram_post)
+                ),
                 instagram_media_id=j.instagram_media_id,
                 instagram_permalink=j.instagram_permalink,
                 error_message=j.error_message,
@@ -626,7 +636,7 @@ def execute_autopilot_job_by_id(job_id: int) -> None:
                 cta_text=job.offer_text,
             )
 
-            if cfg_row.auto_instagram_post and ig_user_id and ig_token:
+            if cfg_row.video_auto_instagram_post and ig_user_id and ig_token:
                 media_id, permalink = publish_reel_resumable(
                     ig_user_id=ig_user_id,
                     access_token=ig_token,
@@ -654,12 +664,17 @@ def execute_autopilot_job_by_id(job_id: int) -> None:
                 job.executed_at = datetime.now(timezone.utc)
                 cfg_row.last_run_at = job.executed_at
                 db.commit()
+                vid_reason = (
+                    "Video Auto-Post on Instagram is OFF as per your settings."
+                    if not cfg_row.video_auto_instagram_post
+                    else "Connect Instagram in Profile to enable auto-posting."
+                )
                 notify_user(
                     db,
                     user.id,
                     category="video_ready",
                     title="🤖 Auto-Pilot Video Generated!",
-                    body=f"'{job.campaign_title}' was auto-created. Connect Instagram in Profile for auto-posting.",
+                    body=f"'{job.campaign_title}' was auto-created. {vid_reason}",
                     data={"screen": "Profile"},
                     channel_id="video_renders",
                 )
@@ -682,7 +697,7 @@ def execute_autopilot_job_by_id(job_id: int) -> None:
             temp_files.extend([raw_png, jpg_path])
             raw_png.write_bytes(img_bytes)
 
-            if cfg_row.auto_instagram_post and ig_user_id and ig_token:
+            if cfg_row.image_auto_instagram_post and ig_user_id and ig_token:
                 convert_to_instagram_jpeg(raw_png, jpg_path)
                 pub_base = settings.PUBLIC_BASE_URL.strip().rstrip("/")
                 public_temp_url = (
@@ -719,12 +734,17 @@ def execute_autopilot_job_by_id(job_id: int) -> None:
                 job.executed_at = datetime.now(timezone.utc)
                 cfg_row.last_run_at = job.executed_at
                 db.commit()
+                img_reason = (
+                    "Images Auto-Post on Instagram is OFF as per your settings."
+                    if not cfg_row.image_auto_instagram_post
+                    else "Connect Instagram in Profile to enable auto-posting."
+                )
                 notify_user(
                     db,
                     user.id,
                     category="poster_ready",
                     title=f"🤖 Auto-Pilot {job.media_type.title()} Created!",
-                    body=f"'{job.campaign_title}' was auto-generated. Connect Instagram in Profile to enable auto-posting.",
+                    body=f"'{job.campaign_title}' was auto-generated. {img_reason}",
                     data={"screen": "Profile"},
                     channel_id="adcraft_default",
                 )

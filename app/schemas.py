@@ -400,17 +400,19 @@ class AutoPilotSettingsIn(BaseModel):
     auto_banner_enabled: bool = False
     auto_instagram_post: bool = True
 
-    # Separate Video Schedule (d-m-Y date & 12h hh:mm AM/PM time)
+    # Separate Video Schedule (d-m-Y date, 12h hh:mm AM/PM time & own IG auto-post toggle)
     video_schedule_mode: Literal["auto", "custom"] = "auto"
     video_preferred_date: str = Field(default="", max_length=20)
     video_preferred_time: str = Field(default="07:00 PM", max_length=16)
     video_repeat_cadence: CadenceType = "every_2_days"
+    video_auto_instagram_post: bool = True
 
-    # Separate Images (Poster & Banner) Schedule (d-m-Y date & 12h hh:mm AM/PM time)
+    # Separate Images (Poster & Banner) Schedule (d-m-Y date, 12h hh:mm AM/PM time & own IG auto-post toggle)
     image_schedule_mode: Literal["auto", "custom"] = "auto"
     image_preferred_date: str = Field(default="", max_length=20)
     image_preferred_time: str = Field(default="11:30 AM", max_length=16)
     image_repeat_cadence: CadenceType = "daily"
+    image_auto_instagram_post: bool = True
 
     timezone_name: str = Field(default="Asia/Kolkata", max_length=40)
 

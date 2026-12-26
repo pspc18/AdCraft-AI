@@ -223,11 +223,13 @@ class AutoPilotSettings(Base):
     video_preferred_date = Column(String(20), default="", nullable=False)  # "DD-MM-YYYY"
     video_preferred_time = Column(String(16), default="07:00 PM", nullable=False)  # "hh:mm AM/PM"
     video_repeat_cadence = Column(String(20), default="every_2_days", nullable=False)
+    video_auto_instagram_post = Column(Boolean, default=True, nullable=False)
 
     image_schedule_mode = Column(String(20), default="auto", nullable=False)  # "auto" | "custom"
     image_preferred_date = Column(String(20), default="", nullable=False)  # "DD-MM-YYYY"
     image_preferred_time = Column(String(16), default="11:30 AM", nullable=False)  # "hh:mm AM/PM"
     image_repeat_cadence = Column(String(20), default="daily", nullable=False)
+    image_auto_instagram_post = Column(Boolean, default=True, nullable=False)
 
     last_run_at = Column(DateTime(timezone=True), nullable=True)
     created_at = Column(DateTime(timezone=True), default=utc_now, nullable=False)
