@@ -29,6 +29,7 @@ from app.services.autopilot_service import (
     format_date_dmy,
     format_ist_label,
     get_or_create_autopilot_settings,
+    get_scheduler_health,
     process_due_autopilot_jobs,
     sync_autopilot_next_runs,
 )
@@ -749,6 +750,7 @@ def admin_queues_and_media(
     creations_list = [_serialize_creation(r, user_meta) for r in rows]
 
     return {
+        "scheduler": get_scheduler_health(),
         "armed_queue": armed_queue,
         "creations": creations_list,
     }

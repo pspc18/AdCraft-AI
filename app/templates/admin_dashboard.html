@@ -741,7 +741,7 @@
               <div class="panel-head">
                 <div>
                   <div class="panel-title">Live Armed Auto-Pilot Queue (Just-In-Time Scheduler)</div>
-                  <div class="panel-sub">Users with Auto-Pilot ON — backend creates &amp; posts videos/images right at their scheduled IST date &amp; time.</div>
+                  <div class="panel-sub" id="scheduler-health-sub">Users with Auto-Pilot ON — backend creates &amp; posts videos/images right at their scheduled IST date &amp; time.</div>
                 </div>
                 <button class="btn btn-primary btn-sm" id="run-tick-btn">⚡ Run Due Scheduler Check</button>
               </div>
@@ -1390,6 +1390,11 @@
       try {
         const d = await api(`/api/admin/queues?media_type=${mt}&status_filter=${st}`);
         document.getElementById('nav-ap-cnt').textContent = d.armed_queue.length;
+        if (d.scheduler) {
+          const s = d.scheduler;
+          document.getElementById('scheduler-health-sub').innerHTML =
+            `${s.scheduler_alive ? '<span style="color:var(--success);font-weight:700;">● Scheduler Live</span>' : '<span style="color:var(--warning);font-weight:700;">● Scheduler Starting</span>'} • Server IST: <b>${esc(s.server_time_ist)}</b> • Last tick: ${esc(s.last_heartbeat_ist)}`;
+        }
         const aq = document.getElementById('armed-queue-body');
         if (!d.armed_queue.length) {
           aq.innerHTML = '<tr><td colspan="6" class="empty">No users currently have AI Auto-Pilot enabled.</td></tr>';

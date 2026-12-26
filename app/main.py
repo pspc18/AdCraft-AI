@@ -1,3 +1,4 @@
+from contextlib import asynccontextmanager
 import logging
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
@@ -8,6 +9,7 @@ from app import models as _models  # noqa: F401 - ensure all SQLAlchemy tables r
 from app.routers import admin, auth, autopilot, business, generate, instagram, legal, notifications, samples, subscription
 from app.services.autopilot_service import (
     ensure_autopilot_columns,
+    get_scheduler_health,
     start_autopilot_background_scheduler,
 )
 
@@ -22,10 +24,18 @@ settings = get_settings()
 Base.metadata.create_all(bind=engine)
 ensure_autopilot_columns()
 
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    start_autopilot_background_scheduler()
+    yield
+
+
 app = FastAPI(
     title=settings.APP_NAME,
     version="1.0.0",
     description="AI-powered 9:16 Reels Video & Marketing Banner Generator MVP",
+    lifespan=lifespan,
 )
 
 app.add_middleware(
@@ -49,11 +59,10 @@ app.include_router(subscription.router, prefix=settings.API_V1_PREFIX)
 app.include_router(autopilot.router, prefix=settings.API_V1_PREFIX)
 
 
-@app.on_event("startup")
-def on_startup_services() -> None:
-    start_autopilot_background_scheduler()
-
-
 @app.get("/health", tags=["Health"])
 def health_check():
-    return {"status": "ok", "service": settings.APP_NAME}
+    return {
+        "status": "ok",
+        "service": settings.APP_NAME,
+        "autopilot_scheduler": get_scheduler_health(),
+    }

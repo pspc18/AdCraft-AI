@@ -74,9 +74,22 @@ _SCHEDULER_LOCK = threading.Lock()
 _EXECUTING_JOB_IDS = set()
 _EXEC_LOCK = threading.Lock()
 _QUEUE_WAKE_EVENT = threading.Event()
+_LAST_SCHEDULER_HEARTBEAT: Optional[datetime] = None
 
 RETRY_BACKOFF_SECONDS = [60, 180, 600]  # 1m -> 3m -> 10m automatic retries
 STALE_GENERATING_MINUTES = 15
+
+
+def get_scheduler_health() -> dict:
+    now = datetime.now(timezone.utc)
+    hb = _LAST_SCHEDULER_HEARTBEAT
+    alive = bool(_SCHEDULER_STARTED and hb is not None and (now - hb).total_seconds() < 90)
+    return {
+        "scheduler_started": _SCHEDULER_STARTED,
+        "scheduler_alive": alive,
+        "last_heartbeat_ist": format_ist_label(hb) if hb else "Starting...",
+        "server_time_ist": format_ist_label(now),
+    }
 
 PEAK_HOURS_VIDEO_IST = [(19, 0), (20, 30), (18, 0)]  # 07:00 PM, 08:30 PM, 06:00 PM IST
 PEAK_HOURS_IMAGE_IST = [(11, 30), (13, 0), (17, 30)]  # 11:30 AM, 01:00 PM, 05:30 PM IST
@@ -282,7 +295,9 @@ def _compute_next_slot_utc(
         candidate_ist = datetime(
             target_date.year, target_date.month, target_date.day, hour, minute, tzinfo=IST_TZ
         )
-        while candidate_ist <= now_ist + timedelta(minutes=1):
+        # Only push to the next cadence slot if the chosen date/time is strictly in the past (> 60s ago).
+        # If user picks a time just seconds ahead (or within the current minute), honor it TODAY!
+        while candidate_ist < now_ist - timedelta(seconds=60):
             candidate_ist = candidate_ist + timedelta(days=step_days)
         return candidate_ist.astimezone(timezone.utc)
 
@@ -1132,12 +1147,15 @@ def start_autopilot_background_scheduler() -> None:
         _SCHEDULER_STARTED = True
 
     def _enqueuer_loop() -> None:
+        global _LAST_SCHEDULER_HEARTBEAT
         logger.info("[AutoPilot] Crash-recovery & due-schedule enqueuer started (20s interval).")
         try:
+            _LAST_SCHEDULER_HEARTBEAT = datetime.now(timezone.utc)
             # 1) Immediately recover any tasks interrupted when the server restarted/crashed
             recover_interrupted_autopilot_jobs(include_all_generating=True)
             # 2) Short boot settle, then immediately catch up any missed scheduled slots!
             time.sleep(5)
+            _LAST_SCHEDULER_HEARTBEAT = datetime.now(timezone.utc)
             enqueue_due_autopilot_jobs()
         except Exception:
             logger.exception("[AutoPilot] Startup recovery tick error")
@@ -1145,6 +1163,7 @@ def start_autopilot_background_scheduler() -> None:
         while True:
             try:
                 time.sleep(20)
+                _LAST_SCHEDULER_HEARTBEAT = datetime.now(timezone.utc)
                 recover_interrupted_autopilot_jobs(include_all_generating=False)
                 enqueue_due_autopilot_jobs()
             except Exception:
