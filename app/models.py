@@ -213,10 +213,21 @@ class AutoPilotSettings(Base):
     auto_instagram_post = Column(Boolean, default=True, nullable=False)
 
     schedule_mode = Column(String(20), default="auto", nullable=False)  # "auto" | "custom"
-    preferred_date = Column(String(20), default="", nullable=False)  # "YYYY-MM-DD"
-    preferred_time = Column(String(10), default="19:00", nullable=False)  # "HH:MM" (IST)
-    repeat_cadence = Column(String(20), default="smart", nullable=False)  # "smart" | "daily" | "alternate_days" | "weekly"
+    preferred_date = Column(String(20), default="", nullable=False)  # "DD-MM-YYYY"
+    preferred_time = Column(String(16), default="07:00 PM", nullable=False)  # "hh:mm AM/PM" (IST)
+    repeat_cadence = Column(String(20), default="smart", nullable=False)
     timezone_name = Column(String(40), default="Asia/Kolkata", nullable=False)
+
+    # Separate Video & Images (Poster/Banner) Auto-Pilot schedule configurations
+    video_schedule_mode = Column(String(20), default="auto", nullable=False)  # "auto" | "custom"
+    video_preferred_date = Column(String(20), default="", nullable=False)  # "DD-MM-YYYY"
+    video_preferred_time = Column(String(16), default="07:00 PM", nullable=False)  # "hh:mm AM/PM"
+    video_repeat_cadence = Column(String(20), default="every_2_days", nullable=False)
+
+    image_schedule_mode = Column(String(20), default="auto", nullable=False)  # "auto" | "custom"
+    image_preferred_date = Column(String(20), default="", nullable=False)  # "DD-MM-YYYY"
+    image_preferred_time = Column(String(16), default="11:30 AM", nullable=False)  # "hh:mm AM/PM"
+    image_repeat_cadence = Column(String(20), default="daily", nullable=False)
 
     last_run_at = Column(DateTime(timezone=True), nullable=True)
     created_at = Column(DateTime(timezone=True), default=utc_now, nullable=False)

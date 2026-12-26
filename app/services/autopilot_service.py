@@ -9,17 +9,19 @@ Autonomous AI Auto-Pilot Service:
 """
 
 import logging
+import re
 import threading
 import time
 import uuid
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import List, Optional, Tuple
 
+from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from app.config import get_settings
-from app.database import SessionLocal
+from app.database import SessionLocal, engine
 from app.models import (
     AutoPilotSettings,
     BusinessProfile,
@@ -68,13 +70,121 @@ _SCHEDULER_LOCK = threading.Lock()
 _EXECUTING_JOB_IDS = set()
 _EXEC_LOCK = threading.Lock()
 
-PEAK_HOURS_IST = [(11, 0), (18, 30), (20, 30)]  # 11:00 AM, 6:30 PM, 8:30 PM IST
+PEAK_HOURS_VIDEO_IST = [(19, 0), (20, 30), (18, 0)]  # 07:00 PM, 08:30 PM, 06:00 PM IST
+PEAK_HOURS_IMAGE_IST = [(11, 30), (13, 0), (17, 30)]  # 11:30 AM, 01:00 PM, 05:30 PM IST
+
+
+def ensure_autopilot_columns() -> None:
+    """
+    Safely adds new separate Video & Image Auto-Pilot columns on existing SQLite DBs
+    without wiping any user data.
+    """
+    needed = {
+        "video_schedule_mode": "VARCHAR(20) NOT NULL DEFAULT 'auto'",
+        "video_preferred_date": "VARCHAR(20) NOT NULL DEFAULT ''",
+        "video_preferred_time": "VARCHAR(16) NOT NULL DEFAULT '07:00 PM'",
+        "video_repeat_cadence": "VARCHAR(20) NOT NULL DEFAULT 'every_2_days'",
+        "image_schedule_mode": "VARCHAR(20) NOT NULL DEFAULT 'auto'",
+        "image_preferred_date": "VARCHAR(20) NOT NULL DEFAULT ''",
+        "image_preferred_time": "VARCHAR(16) NOT NULL DEFAULT '11:30 AM'",
+        "image_repeat_cadence": "VARCHAR(20) NOT NULL DEFAULT 'daily'",
+    }
+    try:
+        with engine.begin() as conn:
+            cols = {
+                row[1]
+                for row in conn.execute(text("PRAGMA table_info(autopilot_settings)")).fetchall()
+            }
+            if not cols:
+                return
+            for col_name, col_ddl in needed.items():
+                if col_name not in cols:
+                    conn.execute(
+                        text(f"ALTER TABLE autopilot_settings ADD COLUMN {col_name} {col_ddl}")
+                    )
+                    logger.info("[AutoPilot] Migrated column autopilot_settings.%s", col_name)
+    except Exception:
+        logger.exception("[AutoPilot] Column migration check failed")
 
 
 def _aware_utc(dt: datetime) -> datetime:
     if dt.tzinfo is None:
         return dt.replace(tzinfo=timezone.utc)
     return dt.astimezone(timezone.utc)
+
+
+def format_date_dmy(d: date) -> str:
+    return d.strftime("%d-%m-%Y")
+
+
+def format_ist_label(dt: datetime) -> str:
+    ist_dt = _aware_utc(dt).astimezone(IST_TZ)
+    return ist_dt.strftime("%d-%m-%Y • %I:%M %p IST")
+
+
+def parse_date_flexible(raw: str) -> Optional[date]:
+    cleaned = (raw or "").strip()
+    if not cleaned:
+        return None
+    for fmt in ("%d-%m-%Y", "%Y-%m-%d", "%d/%m/%Y"):
+        try:
+            return datetime.strptime(cleaned[:10], fmt).date()
+        except ValueError:
+            continue
+    return None
+
+
+def normalize_date_dmy(raw: str, fallback_days: int = 1) -> str:
+    parsed = parse_date_flexible(raw)
+    if parsed is not None:
+        return format_date_dmy(parsed)
+    return format_date_dmy((datetime.now(IST_TZ) + timedelta(days=fallback_days)).date())
+
+
+def parse_time_flexible(raw: str, default_hour: int = 19, default_min: int = 0) -> Tuple[int, int]:
+    cleaned = (raw or "").strip().upper()
+    if not cleaned:
+        return default_hour, default_min
+
+    # 12-hour format: "07:30 PM" / "7:30PM"
+    m12 = re.match(r"^(\d{1,2}):(\d{2})\s*(AM|PM)$", cleaned)
+    if m12:
+        h = max(1, min(12, int(m12.group(1))))
+        m = max(0, min(59, int(m12.group(2))))
+        mer = m12.group(3)
+        if mer == "AM":
+            h24 = 0 if h == 12 else h
+        else:
+            h24 = 12 if h == 12 else h + 12
+        return h24, m
+
+    # 24-hour format: "19:30"
+    m24 = re.match(r"^(\d{1,2}):(\d{2})$", cleaned)
+    if m24:
+        return max(0, min(23, int(m24.group(1)))), max(0, min(59, int(m24.group(2))))
+
+    return default_hour, default_min
+
+
+def normalize_time_12h(raw: str, default_hour: int = 19, default_min: int = 0) -> str:
+    h24, m = parse_time_flexible(raw, default_hour=default_hour, default_min=default_min)
+    mer = "AM" if h24 < 12 else "PM"
+    h12 = h24 % 12
+    if h12 == 0:
+        h12 = 12
+    return f"{h12:02d}:{m:02d} {mer}"
+
+
+def _cadence_step_days(cadence: str) -> int:
+    if cadence == "daily":
+        return 1
+    if cadence in ("every_2_days", "alternate_days", "smart"):
+        return 2
+    if cadence == "every_3_days":
+        return 3
+    if cadence == "weekly":
+        return 7
+    return 2
 
 
 def get_or_create_autopilot_settings(db: Session, user_id: int) -> AutoPilotSettings:
@@ -84,7 +194,7 @@ def get_or_create_autopilot_settings(db: Session, user_id: int) -> AutoPilotSett
         .first()
     )
     if row is None:
-        tomorrow_ist = (datetime.now(IST_TZ) + timedelta(days=1)).strftime("%Y-%m-%d")
+        tomorrow_dmy = format_date_dmy((datetime.now(IST_TZ) + timedelta(days=1)).date())
         row = AutoPilotSettings(
             user_id=user_id,
             enabled=False,
@@ -93,9 +203,17 @@ def get_or_create_autopilot_settings(db: Session, user_id: int) -> AutoPilotSett
             auto_banner_enabled=False,
             auto_instagram_post=True,
             schedule_mode="auto",
-            preferred_date=tomorrow_ist,
-            preferred_time="19:00",
-            repeat_cadence="smart",
+            preferred_date=tomorrow_dmy,
+            preferred_time="07:00 PM",
+            repeat_cadence="every_2_days",
+            video_schedule_mode="auto",
+            video_preferred_date=tomorrow_dmy,
+            video_preferred_time="07:00 PM",
+            video_repeat_cadence="every_2_days",
+            image_schedule_mode="auto",
+            image_preferred_date=tomorrow_dmy,
+            image_preferred_time="11:30 AM",
+            image_repeat_cadence="daily",
             timezone_name="Asia/Kolkata",
         )
         db.add(row)
@@ -104,22 +222,15 @@ def get_or_create_autopilot_settings(db: Session, user_id: int) -> AutoPilotSett
     return row
 
 
-def _parse_custom_start_utc(preferred_date: str, preferred_time: str) -> datetime:
+def _parse_custom_start_utc(
+    preferred_date: str,
+    preferred_time: str,
+    default_hour: int = 19,
+    default_min: int = 0,
+) -> datetime:
     now_ist = datetime.now(IST_TZ)
-    hour, minute = 19, 0
-    try:
-        parts = (preferred_time or "19:00").strip().split(":")
-        hour = max(0, min(23, int(parts[0])))
-        minute = max(0, min(59, int(parts[1]))) if len(parts) > 1 else 0
-    except ValueError:
-        hour, minute = 19, 0
-
-    target_date = now_ist.date()
-    if preferred_date and len(preferred_date.strip()) >= 8:
-        try:
-            target_date = datetime.strptime(preferred_date.strip()[:10], "%Y-%m-%d").date()
-        except ValueError:
-            target_date = now_ist.date()
+    hour, minute = parse_time_flexible(preferred_time, default_hour=default_hour, default_min=default_min)
+    target_date = parse_date_flexible(preferred_date) or (now_ist + timedelta(days=1)).date()
 
     candidate_ist = datetime(
         target_date.year,
@@ -151,9 +262,10 @@ def _build_campaign_topics(profile: Optional[BusinessProfile]) -> List[Tuple[str
 
 def rebuild_autopilot_schedule(db: Session, user: User, cfg_row: AutoPilotSettings) -> List[ScheduledAutoPost]:
     """
-    Rebuilds pending future 'scheduled' slots cleanly based on the user's active plan quotas
-    (videos_remaining & images_remaining) and selected schedule_mode (auto vs custom).
-    Preserves all historical posted/failed/generating records.
+    Rebuilds pending future 'scheduled' slots independently for:
+      1) Videos (using video_schedule_mode / video_preferred_date / video_preferred_time / video_repeat_cadence)
+      2) Images — Posters & Banners (using image_schedule_mode / image_preferred_date / image_preferred_time / image_repeat_cadence)
+    Bounded strictly by active plan quotas while preserving posted/failed/generating history.
     """
     db.query(ScheduledAutoPost).filter(
         ScheduledAutoPost.user_id == user.id,
@@ -174,89 +286,125 @@ def rebuild_autopilot_schedule(db: Session, user: User, cfg_row: AutoPilotSettin
     videos_rem = max(0, sub.videos_limit - sub.videos_used)
     images_rem = max(0, sub.images_limit - sub.images_used)
 
-    # Cap visible upcoming auto-queue neatly to at most 8 upcoming items (auto-replenishes as plan runs)
-    planned_types: List[Tuple[str, str]] = []
-    v_budget = min(videos_rem, 4) if cfg_row.auto_video_enabled else 0
-    want_posters = cfg_row.auto_poster_enabled
-    want_banners = cfg_row.auto_banner_enabled and banner_allowed
-    img_budget = min(images_rem, 6) if (want_posters or want_banners) else 0
+    v_count = min(videos_rem, 4) if cfg_row.auto_video_enabled else 0
+    want_posters = bool(cfg_row.auto_poster_enabled)
+    want_banners = bool(cfg_row.auto_banner_enabled) and banner_allowed
+    img_count = min(images_rem, 6) if (want_posters or want_banners) else 0
 
-    # Interleave videos, posters, and banners naturally for a balanced Instagram feed!
-    toggle_banner = False
-    while (v_budget > 0 or img_budget > 0) and len(planned_types) < 8:
-        if v_budget > 0:
-            planned_types.append(("video", "9:16"))
-            v_budget -= 1
-        if img_budget > 0 and len(planned_types) < 8:
-            if want_posters and want_banners:
-                planned_types.append(("banner", "16:9") if toggle_banner else ("poster", "9:16"))
-                toggle_banner = not toggle_banner
-            elif want_banners:
-                planned_types.append(("banner", "16:9"))
-            else:
-                planned_types.append(("poster", "9:16"))
-            img_budget -= 1
-
-    if not planned_types:
+    if v_count == 0 and img_count == 0:
         return []
 
     profile = db.query(BusinessProfile).filter(BusinessProfile.user_id == user.id).first()
     topics = _build_campaign_topics(profile)
     brand = profile.business_name if profile else "Our Brand"
-
     now_ist = datetime.now(IST_TZ)
+    days_left = max(
+        1,
+        int((_aware_utc(sub.expires_at) - datetime.now(timezone.utc)).total_seconds() // 86400),
+    )
+
     created_jobs: List[ScheduledAutoPost] = []
 
-    if cfg_row.schedule_mode == "custom":
-        base_utc = _parse_custom_start_utc(cfg_row.preferred_date, cfg_row.preferred_time)
-        step_days = 1
-        if cfg_row.repeat_cadence == "alternate_days":
-            step_days = 2
-        elif cfg_row.repeat_cadence == "weekly":
-            step_days = 7
-        elif cfg_row.repeat_cadence == "smart":
-            step_days = 2
+    # --- 1) Schedule Videos using Video Auto-Pilot Configuration ---
+    if v_count > 0:
+        if cfg_row.video_schedule_mode == "custom":
+            v_base_utc = _parse_custom_start_utc(
+                cfg_row.video_preferred_date,
+                cfg_row.video_preferred_time,
+                default_hour=19,
+                default_min=0,
+            )
+            v_step = _cadence_step_days(cfg_row.video_repeat_cadence)
+            for idx in range(v_count):
+                title, offer = topics[idx % len(topics)]
+                sched_utc = v_base_utc + timedelta(days=idx * v_step)
+                job = ScheduledAutoPost(
+                    user_id=user.id,
+                    media_type="video",
+                    aspect_ratio="9:16",
+                    campaign_title=title,
+                    offer_text=offer,
+                    caption=f"{title} — {offer}\n\n#AdCraftAI #{brand.replace(' ', '')} #ReelsIndia",
+                    scheduled_for=sched_utc,
+                    status="scheduled",
+                )
+                db.add(job)
+                created_jobs.append(job)
+        else:
+            v_spacing = max(1, min(5, days_left // max(1, v_count)))
+            v_start_day = (now_ist + timedelta(days=1)).date()
+            for idx in range(v_count):
+                title, offer = topics[idx % len(topics)]
+                slot_date = v_start_day + timedelta(days=idx * v_spacing)
+                ph, pm = PEAK_HOURS_VIDEO_IST[idx % len(PEAK_HOURS_VIDEO_IST)]
+                sched_ist = datetime(slot_date.year, slot_date.month, slot_date.day, ph, pm, tzinfo=IST_TZ)
+                job = ScheduledAutoPost(
+                    user_id=user.id,
+                    media_type="video",
+                    aspect_ratio="9:16",
+                    campaign_title=title,
+                    offer_text=offer,
+                    caption=f"{title} — {offer}\n\n#AdCraftAI #{brand.replace(' ', '')} #ReelsIndia",
+                    scheduled_for=sched_ist.astimezone(timezone.utc),
+                    status="scheduled",
+                )
+                db.add(job)
+                created_jobs.append(job)
 
-        for idx, (mtype, ratio) in enumerate(planned_types):
-            title, offer = topics[idx % len(topics)]
-            sched_utc = base_utc + timedelta(days=idx * step_days)
-            job = ScheduledAutoPost(
-                user_id=user.id,
-                media_type=mtype,
-                aspect_ratio=ratio,
-                campaign_title=title,
-                offer_text=offer,
-                caption=f"{title} — {offer}\n\n#AdCraftAI #{brand.replace(' ', '')} #ReelsIndia",
-                scheduled_for=sched_utc,
-                status="scheduled",
-            )
-            db.add(job)
-            created_jobs.append(job)
-    else:
-        # Smart Auto-Selection: evenly spread across plan validity at peak IST engagement hours
-        days_left = max(1, int((_aware_utc(sub.expires_at) - datetime.now(timezone.utc)).total_seconds() // 86400))
-        spacing_days = max(1, min(4, days_left // max(1, len(planned_types))))
-        start_day = (now_ist + timedelta(days=1)).date()
+    # --- 2) Schedule Images (Posters & Banners) using Image Auto-Pilot Configuration ---
+    if img_count > 0:
+        img_types: List[Tuple[str, str]] = []
+        for idx in range(img_count):
+            if want_posters and want_banners:
+                img_types.append(("banner", "16:9") if idx % 2 == 1 else ("poster", "9:16"))
+            elif want_banners:
+                img_types.append(("banner", "16:9"))
+            else:
+                img_types.append(("poster", "9:16"))
 
-        for idx, (mtype, ratio) in enumerate(planned_types):
-            title, offer = topics[idx % len(topics)]
-            slot_date = start_day + timedelta(days=idx * spacing_days)
-            peak_h, peak_m = PEAK_HOURS_IST[idx % len(PEAK_HOURS_IST)]
-            sched_ist = datetime(
-                slot_date.year, slot_date.month, slot_date.day, peak_h, peak_m, tzinfo=IST_TZ
+        if cfg_row.image_schedule_mode == "custom":
+            i_base_utc = _parse_custom_start_utc(
+                cfg_row.image_preferred_date,
+                cfg_row.image_preferred_time,
+                default_hour=11,
+                default_min=30,
             )
-            job = ScheduledAutoPost(
-                user_id=user.id,
-                media_type=mtype,
-                aspect_ratio=ratio,
-                campaign_title=title,
-                offer_text=offer,
-                caption=f"{title} — {offer}\n\n#AdCraftAI #{brand.replace(' ', '')} #ReelsIndia",
-                scheduled_for=sched_ist.astimezone(timezone.utc),
-                status="scheduled",
-            )
-            db.add(job)
-            created_jobs.append(job)
+            i_step = _cadence_step_days(cfg_row.image_repeat_cadence)
+            for idx, (mtype, ratio) in enumerate(img_types):
+                title, offer = topics[(idx + 2) % len(topics)]
+                sched_utc = i_base_utc + timedelta(days=idx * i_step)
+                job = ScheduledAutoPost(
+                    user_id=user.id,
+                    media_type=mtype,
+                    aspect_ratio=ratio,
+                    campaign_title=title,
+                    offer_text=offer,
+                    caption=f"{title} — {offer}\n\n#AdCraftAI #{brand.replace(' ', '')} #BrandPoster",
+                    scheduled_for=sched_utc,
+                    status="scheduled",
+                )
+                db.add(job)
+                created_jobs.append(job)
+        else:
+            i_spacing = max(1, min(4, days_left // max(1, img_count)))
+            i_start_day = (now_ist + timedelta(days=1)).date()
+            for idx, (mtype, ratio) in enumerate(img_types):
+                title, offer = topics[(idx + 2) % len(topics)]
+                slot_date = i_start_day + timedelta(days=idx * i_spacing)
+                ph, pm = PEAK_HOURS_IMAGE_IST[idx % len(PEAK_HOURS_IMAGE_IST)]
+                sched_ist = datetime(slot_date.year, slot_date.month, slot_date.day, ph, pm, tzinfo=IST_TZ)
+                job = ScheduledAutoPost(
+                    user_id=user.id,
+                    media_type=mtype,
+                    aspect_ratio=ratio,
+                    campaign_title=title,
+                    offer_text=offer,
+                    caption=f"{title} — {offer}\n\n#AdCraftAI #{brand.replace(' ', '')} #BrandPoster",
+                    scheduled_for=sched_ist.astimezone(timezone.utc),
+                    status="scheduled",
+                )
+                db.add(job)
+                created_jobs.append(job)
 
     db.commit()
     for j in created_jobs:
@@ -297,7 +445,18 @@ def build_autopilot_overview(
         .all()
     )
 
-    plan_name = PLAN_CATALOG.get(sub.plan_id, PLAN_CATALOG["trial"])["name"]
+    plan_cfg = PLAN_CATALOG.get(sub.plan_id, PLAN_CATALOG["trial"])
+    plan_name = plan_cfg["name"]
+    can_auto_banner = bool(plan_cfg["features"].get("ai_banner_studio", False))
+
+    valid_cadences = ("smart", "daily", "every_2_days", "every_3_days", "alternate_days", "weekly")
+    v_cadence = cfg_row.video_repeat_cadence if cfg_row.video_repeat_cadence in valid_cadences else "every_2_days"
+    i_cadence = cfg_row.image_repeat_cadence if cfg_row.image_repeat_cadence in valid_cadences else "daily"
+
+    scheduled_jobs = [j for j in jobs if j.status == "scheduled"]
+    posted_jobs = [j for j in jobs if j.status in ("posted", "generated_only")]
+    next_run_label = format_ist_label(scheduled_jobs[0].scheduled_for) if scheduled_jobs else None
+
     return AutoPilotOverviewResponse(
         settings=AutoPilotSettingsIn(
             enabled=bool(cfg_row.enabled),
@@ -305,19 +464,26 @@ def build_autopilot_overview(
             auto_poster_enabled=bool(cfg_row.auto_poster_enabled),
             auto_banner_enabled=bool(cfg_row.auto_banner_enabled),
             auto_instagram_post=bool(cfg_row.auto_instagram_post),
-            schedule_mode="custom" if cfg_row.schedule_mode == "custom" else "auto",
-            preferred_date=cfg_row.preferred_date or "",
-            preferred_time=cfg_row.preferred_time or "19:00",
-            repeat_cadence=cfg_row.repeat_cadence
-            if cfg_row.repeat_cadence in ("smart", "daily", "alternate_days", "weekly")
-            else "smart",
+            video_schedule_mode="custom" if cfg_row.video_schedule_mode == "custom" else "auto",
+            video_preferred_date=normalize_date_dmy(cfg_row.video_preferred_date or cfg_row.preferred_date or ""),
+            video_preferred_time=normalize_time_12h(cfg_row.video_preferred_time or cfg_row.preferred_time or "07:00 PM", 19, 0),
+            video_repeat_cadence=v_cadence,
+            image_schedule_mode="custom" if cfg_row.image_schedule_mode == "custom" else "auto",
+            image_preferred_date=normalize_date_dmy(cfg_row.image_preferred_date or cfg_row.preferred_date or ""),
+            image_preferred_time=normalize_time_12h(cfg_row.image_preferred_time or "11:30 AM", 11, 30),
+            image_repeat_cadence=i_cadence,
             timezone_name=cfg_row.timezone_name or "Asia/Kolkata",
         ),
         instagram_connected=ig_connected,
         instagram_username=ig_username,
+        plan_id=sub.plan_id,
         plan_name=plan_name,
         videos_remaining=max(0, sub.videos_limit - sub.videos_used),
         images_remaining=max(0, sub.images_limit - sub.images_used),
+        can_auto_banner=can_auto_banner,
+        scheduled_count=len(scheduled_jobs),
+        posted_count=len(posted_jobs),
+        next_run_label=next_run_label,
         schedule=[
             ScheduledAutoPostOut(
                 id=j.id,
@@ -326,7 +492,9 @@ def build_autopilot_overview(
                 campaign_title=j.campaign_title,
                 offer_text=j.offer_text,
                 scheduled_for=j.scheduled_for,
+                scheduled_ist_label=format_ist_label(j.scheduled_for),
                 status=j.status,
+                auto_post_instagram=bool(cfg_row.auto_instagram_post),
                 instagram_media_id=j.instagram_media_id,
                 instagram_permalink=j.instagram_permalink,
                 error_message=j.error_message,

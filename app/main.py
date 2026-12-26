@@ -6,7 +6,10 @@ from app.config import get_settings
 from app.database import Base, engine
 from app import models as _models  # noqa: F401 - ensure all SQLAlchemy tables register
 from app.routers import auth, autopilot, business, generate, instagram, legal, notifications, samples, subscription
-from app.services.autopilot_service import start_autopilot_background_scheduler
+from app.services.autopilot_service import (
+    ensure_autopilot_columns,
+    start_autopilot_background_scheduler,
+)
 
 logging.basicConfig(
     level=logging.INFO,
@@ -15,8 +18,9 @@ logging.basicConfig(
 
 settings = get_settings()
 
-# Create SQLite tables for MVP
+# Create SQLite tables for MVP & safely add any new columns on existing DBs
 Base.metadata.create_all(bind=engine)
+ensure_autopilot_columns()
 
 app = FastAPI(
     title=settings.APP_NAME,

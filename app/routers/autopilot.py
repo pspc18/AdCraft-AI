@@ -1,5 +1,5 @@
 import threading
-from typing import Dict, Optional
+from typing import Any, Dict, Optional
 
 from fastapi import APIRouter, Depends, Header, HTTPException, status
 from sqlalchemy.orm import Session
@@ -13,6 +13,8 @@ from app.services.autopilot_service import (
     build_autopilot_overview,
     execute_autopilot_job_by_id,
     get_or_create_autopilot_settings,
+    normalize_date_dmy,
+    normalize_time_12h,
     process_due_autopilot_jobs,
     rebuild_autopilot_schedule,
 )
@@ -28,7 +30,7 @@ def get_autopilot_settings(
     db: Session = Depends(get_db),
 ) -> AutoPilotOverviewResponse:
     """
-    Returns user's Auto-Pilot configuration, Instagram connection state,
+    Returns user's separate Video & Images Auto-Pilot configurations, Instagram status,
     remaining plan quotas, and upcoming/completed auto-post schedule.
     """
     return build_autopilot_overview(db, current_user)
@@ -41,9 +43,8 @@ def save_autopilot_settings(
     db: Session = Depends(get_db),
 ) -> AutoPilotOverviewResponse:
     """
-    Saves Auto-Pilot toggles (Auto Video, Auto Poster, Auto Banner, Auto Instagram Post)
-    and Schedule Mode (Smart Auto Peak Times vs Custom Date & Time), then automatically
-    builds the upcoming schedule queue matched to the user's plan quota.
+    Saves separate Video & Images Auto-Pilot configurations (d-m-Y dates & 12-hour times)
+    and automatically rebuilds the upcoming plan-matched schedule queue.
     """
     row = get_or_create_autopilot_settings(db, current_user.id)
     row.enabled = payload.enabled
@@ -51,31 +52,51 @@ def save_autopilot_settings(
     row.auto_poster_enabled = payload.auto_poster_enabled
     row.auto_banner_enabled = payload.auto_banner_enabled
     row.auto_instagram_post = payload.auto_instagram_post
-    row.schedule_mode = payload.schedule_mode
-    row.preferred_date = payload.preferred_date.strip()
-    row.preferred_time = payload.preferred_time.strip() or "19:00"
-    row.repeat_cadence = payload.repeat_cadence
+
+    # Save separate Video schedule (normalized to d-m-Y & 12h AM/PM)
+    row.video_schedule_mode = payload.video_schedule_mode
+    row.video_preferred_date = normalize_date_dmy(payload.video_preferred_date)
+    row.video_preferred_time = normalize_time_12h(payload.video_preferred_time, 19, 0)
+    row.video_repeat_cadence = payload.video_repeat_cadence
+
+    # Save separate Images (Poster/Banner) schedule (normalized to d-m-Y & 12h AM/PM)
+    row.image_schedule_mode = payload.image_schedule_mode
+    row.image_preferred_date = normalize_date_dmy(payload.image_preferred_date)
+    row.image_preferred_time = normalize_time_12h(payload.image_preferred_time, 11, 30)
+    row.image_repeat_cadence = payload.image_repeat_cadence
+
+    # Keep legacy columns mirrored cleanly
+    row.schedule_mode = row.video_schedule_mode
+    row.preferred_date = row.video_preferred_date
+    row.preferred_time = row.video_preferred_time
+    row.repeat_cadence = row.video_repeat_cadence
     row.timezone_name = payload.timezone_name or "Asia/Kolkata"
+
     db.commit()
     db.refresh(row)
 
     queued = rebuild_autopilot_schedule(db, current_user, row)
 
     if row.enabled:
-        mode_desc = (
-            "Smart Peak-Time Auto Schedule"
-            if row.schedule_mode == "auto"
-            else f"Custom Schedule ({row.preferred_date or 'Tomorrow'} at {row.preferred_time} IST)"
+        v_desc = (
+            "Smart Auto"
+            if row.video_schedule_mode == "auto"
+            else f"{row.video_preferred_date} at {row.video_preferred_time}"
+        )
+        i_desc = (
+            "Smart Auto"
+            if row.image_schedule_mode == "auto"
+            else f"{row.image_preferred_date} at {row.image_preferred_time}"
         )
         notify_user_async(
             current_user.id,
             category="autopilot_scheduled",
             title="🤖 AI Auto-Pilot Activated!",
-            body=f"{len(queued)} upcoming AI creatives queued using {mode_desc}. We'll notify you as each posts!",
+            body=f"{len(queued)} upcoming AI creatives queued (Videos: {v_desc} • Images: {i_desc}).",
             data={"screen": "Profile"},
             channel_id="adcraft_default",
         )
-        msg = f"Auto-Pilot active! {len(queued)} upcoming posts queued based on your plan."
+        msg = f"Auto-Pilot active! {len(queued)} upcoming posts queued for Videos & Images."
     else:
         notify_user_async(
             current_user.id,
@@ -90,12 +111,12 @@ def save_autopilot_settings(
     return build_autopilot_overview(db, current_user, message=msg)
 
 
-@router.delete("/schedule/{job_id}")
+@router.delete("/schedule/{job_id}", response_model=AutoPilotOverviewResponse)
 def cancel_scheduled_autopost(
     job_id: int,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
-) -> Dict[str, bool]:
+) -> AutoPilotOverviewResponse:
     job = (
         db.query(ScheduledAutoPost)
         .filter(
@@ -111,7 +132,7 @@ def cancel_scheduled_autopost(
         )
     job.status = "cancelled"
     db.commit()
-    return {"cancelled": True}
+    return build_autopilot_overview(db, current_user, message="Scheduled item removed.")
 
 
 @router.post("/run-now/{job_id}")
@@ -119,7 +140,7 @@ def run_autopost_immediately(
     job_id: int,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
-) -> Dict[str, str]:
+) -> Dict[str, Any]:
     """
     Triggers immediate background execution of a scheduled Auto-Pilot item
     (generates AI creative -> publishes to Instagram -> fires FCM push).
@@ -148,9 +169,12 @@ def run_autopost_immediately(
         args=(job.id,),
         daemon=True,
     ).start()
+    overview = build_autopilot_overview(db, current_user)
     return {
+        "ok": True,
         "status": "started",
         "message": f"Auto-Pilot started generating '{job.campaign_title}'. You'll get a push notification once live!",
+        "overview": overview.model_dump(mode="json"),
     }
 
 

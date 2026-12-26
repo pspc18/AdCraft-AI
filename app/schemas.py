@@ -390,16 +390,28 @@ class SelectPlanRequest(BaseModel):
 
 # --- Auto-Pilot & Automated Scheduling Schemas ---
 
+CadenceType = Literal["smart", "daily", "every_2_days", "every_3_days", "alternate_days", "weekly"]
+
+
 class AutoPilotSettingsIn(BaseModel):
     enabled: bool = False
     auto_video_enabled: bool = True
     auto_poster_enabled: bool = True
     auto_banner_enabled: bool = False
     auto_instagram_post: bool = True
-    schedule_mode: Literal["auto", "custom"] = "auto"
-    preferred_date: str = Field(default="", max_length=20)
-    preferred_time: str = Field(default="19:00", max_length=10)
-    repeat_cadence: Literal["smart", "daily", "alternate_days", "weekly"] = "smart"
+
+    # Separate Video Schedule (d-m-Y date & 12h hh:mm AM/PM time)
+    video_schedule_mode: Literal["auto", "custom"] = "auto"
+    video_preferred_date: str = Field(default="", max_length=20)
+    video_preferred_time: str = Field(default="07:00 PM", max_length=16)
+    video_repeat_cadence: CadenceType = "every_2_days"
+
+    # Separate Images (Poster & Banner) Schedule (d-m-Y date & 12h hh:mm AM/PM time)
+    image_schedule_mode: Literal["auto", "custom"] = "auto"
+    image_preferred_date: str = Field(default="", max_length=20)
+    image_preferred_time: str = Field(default="11:30 AM", max_length=16)
+    image_repeat_cadence: CadenceType = "daily"
+
     timezone_name: str = Field(default="Asia/Kolkata", max_length=40)
 
 
@@ -410,7 +422,9 @@ class ScheduledAutoPostOut(BaseModel):
     campaign_title: str
     offer_text: str
     scheduled_for: datetime
+    scheduled_ist_label: str
     status: str
+    auto_post_instagram: bool = True
     instagram_media_id: Optional[str] = None
     instagram_permalink: Optional[str] = None
     error_message: Optional[str] = None
@@ -421,8 +435,13 @@ class AutoPilotOverviewResponse(BaseModel):
     settings: AutoPilotSettingsIn
     instagram_connected: bool
     instagram_username: Optional[str] = None
+    plan_id: str
     plan_name: str
     videos_remaining: int
     images_remaining: int
+    can_auto_banner: bool
+    scheduled_count: int
+    posted_count: int
+    next_run_label: Optional[str] = None
     schedule: List[ScheduledAutoPostOut]
     message: Optional[str] = None
