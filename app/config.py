@@ -77,6 +77,7 @@ class Settings(BaseSettings):
     LOGOS_DIR: Path = BASE_DIR / "storage" / "logos"
     TEMP_VIDEOS_DIR: Path = BASE_DIR / "storage" / "temp_videos"
     TEMP_IG_DIR: Path = BASE_DIR / "storage" / "temp_ig"
+    AUTOPILOT_MEDIA_DIR: Path = BASE_DIR / "storage" / "autopilot_media"
     TEMP_VIDEO_TTL_SECONDS: int = 1800  # 30 minutes fallback cleanup
 
     # Instagram Graph API & 1-Click Meta Unified Login OAuth
@@ -107,4 +108,5 @@ def get_settings() -> Settings:
     settings.LOGOS_DIR.mkdir(parents=True, exist_ok=True)
     settings.TEMP_VIDEOS_DIR.mkdir(parents=True, exist_ok=True)
     settings.TEMP_IG_DIR.mkdir(parents=True, exist_ok=True)
+    settings.AUTOPILOT_MEDIA_DIR.mkdir(parents=True, exist_ok=True)
     return settings

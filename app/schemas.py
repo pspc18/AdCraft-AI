@@ -427,6 +427,8 @@ class ScheduledAutoPostOut(BaseModel):
     scheduled_ist_label: str
     status: str
     auto_post_instagram: bool = True
+    media_url: Optional[str] = None
+    thumbnail_url: Optional[str] = None
     instagram_media_id: Optional[str] = None
     instagram_permalink: Optional[str] = None
     error_message: Optional[str] = None
@@ -442,8 +444,9 @@ class AutoPilotOverviewResponse(BaseModel):
     videos_remaining: int
     images_remaining: int
     can_auto_banner: bool
-    scheduled_count: int
     posted_count: int
+    next_video_run_label: Optional[str] = None
+    next_image_run_label: Optional[str] = None
     next_run_label: Optional[str] = None
-    schedule: List[ScheduledAutoPostOut]
+    creations: List[ScheduledAutoPostOut] = Field(default_factory=list)
     message: Optional[str] = None

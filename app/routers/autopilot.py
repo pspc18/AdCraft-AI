@@ -1,7 +1,8 @@
-import threading
-from typing import Any, Dict, Optional
+from pathlib import Path
+from typing import Dict, Optional
 
 from fastapi import APIRouter, Depends, Header, HTTPException, status
+from fastapi.responses import FileResponse
 from sqlalchemy.orm import Session
 
 from app.config import get_settings
@@ -11,12 +12,11 @@ from app.models import ScheduledAutoPost, User
 from app.schemas import AutoPilotOverviewResponse, AutoPilotSettingsIn
 from app.services.autopilot_service import (
     build_autopilot_overview,
-    execute_autopilot_job_by_id,
     get_or_create_autopilot_settings,
     normalize_date_dmy,
     normalize_time_12h,
     process_due_autopilot_jobs,
-    rebuild_autopilot_schedule,
+    sync_autopilot_next_runs,
 )
 from app.services.fcm_service import notify_user_async
 
@@ -30,8 +30,8 @@ def get_autopilot_settings(
     db: Session = Depends(get_db),
 ) -> AutoPilotOverviewResponse:
     """
-    Returns user's separate Video & Images Auto-Pilot configurations, Instagram status,
-    remaining plan quotas, and upcoming/completed auto-post schedule.
+    Returns user's separate Video & Images Auto-Pilot configurations, next scheduled
+    run timestamps, Instagram status, and live Auto-Pilot creations for the Dashboard.
     """
     return build_autopilot_overview(db, current_user)
 
@@ -43,24 +43,24 @@ def save_autopilot_settings(
     db: Session = Depends(get_db),
 ) -> AutoPilotOverviewResponse:
     """
-    Saves separate Video & Images Auto-Pilot configurations (d-m-Y dates & 12-hour times)
-    and automatically rebuilds the upcoming plan-matched schedule queue.
+    Saves separate Video & Images Auto-Pilot configurations (d-m-Y dates, 12h times,
+    and per-type Instagram Auto-Post toggles). Does NOT pre-create tasks in advance —
+    tasks are created on-time by the backend scheduler at the selected date & time!
     """
     row = get_or_create_autopilot_settings(db, current_user.id)
     row.enabled = payload.enabled
     row.auto_video_enabled = payload.auto_video_enabled
     row.auto_poster_enabled = payload.auto_poster_enabled
     row.auto_banner_enabled = payload.auto_banner_enabled
-    row.auto_instagram_post = payload.auto_instagram_post
 
-    # Save separate Video schedule (normalized to d-m-Y & 12h AM/PM) + own IG Auto-Post flag
+    # Save separate Video schedule + own IG Auto-Post flag
     row.video_schedule_mode = payload.video_schedule_mode
     row.video_preferred_date = normalize_date_dmy(payload.video_preferred_date)
     row.video_preferred_time = normalize_time_12h(payload.video_preferred_time, 19, 0)
     row.video_repeat_cadence = payload.video_repeat_cadence
     row.video_auto_instagram_post = payload.video_auto_instagram_post
 
-    # Save separate Images (Poster/Banner) schedule (normalized to d-m-Y & 12h AM/PM) + own IG Auto-Post flag
+    # Save separate Images (Poster/Banner) schedule + own IG Auto-Post flag
     row.image_schedule_mode = payload.image_schedule_mode
     row.image_preferred_date = normalize_date_dmy(payload.image_preferred_date)
     row.image_preferred_time = normalize_time_12h(payload.image_preferred_time, 11, 30)
@@ -78,7 +78,8 @@ def save_autopilot_settings(
     db.commit()
     db.refresh(row)
 
-    queued = rebuild_autopilot_schedule(db, current_user, row)
+    # Compute just-in-time next run timestamps (zero pre-created tasks!)
+    sync_autopilot_next_runs(db, current_user, row)
 
     if row.enabled:
         v_desc = (
@@ -95,90 +96,56 @@ def save_autopilot_settings(
             current_user.id,
             category="autopilot_scheduled",
             title="🤖 AI Auto-Pilot Activated!",
-            body=f"{len(queued)} upcoming AI creatives queued (Videos: {v_desc} • Images: {i_desc}).",
-            data={"screen": "Profile"},
+            body=f"Your brand ads will auto-create on time (Videos: {v_desc} • Images: {i_desc}) & show on your Dashboard.",
+            data={"screen": "Home"},
             channel_id="adcraft_default",
         )
-        msg = f"Auto-Pilot active! {len(queued)} upcoming posts queued for Videos & Images."
+        msg = "AI Auto-Pilot is ON! Creatives will be generated & posted right on your selected date & time."
     else:
         notify_user_async(
             current_user.id,
             category="autopilot_scheduled",
             title="⏸️ AI Auto-Pilot Paused",
-            body="Upcoming automatic creations & Instagram posts have been paused.",
-            data={"screen": "Profile"},
+            body="Automatic scheduled creations & Instagram posts have been paused.",
+            data={"screen": "Home"},
             channel_id="adcraft_default",
         )
-        msg = "Auto-Pilot paused."
+        msg = "AI Auto-Pilot paused."
 
     return build_autopilot_overview(db, current_user, message=msg)
 
 
-@router.delete("/schedule/{job_id}", response_model=AutoPilotOverviewResponse)
-def cancel_scheduled_autopost(
+@router.get("/media/{job_id}")
+def get_autopilot_media(
     job_id: int,
-    current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
-) -> AutoPilotOverviewResponse:
-    job = (
-        db.query(ScheduledAutoPost)
-        .filter(
-            ScheduledAutoPost.id == job_id,
-            ScheduledAutoPost.user_id == current_user.id,
-        )
-        .first()
-    )
-    if job is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Scheduled auto-post not found.",
-        )
-    job.status = "cancelled"
-    db.commit()
-    return build_autopilot_overview(db, current_user, message="Scheduled item removed.")
+) -> FileResponse:
+    job = db.query(ScheduledAutoPost).filter(ScheduledAutoPost.id == job_id).first()
+    if job is None or not job.media_path:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Auto-Pilot media not found.")
+    file_path = Path(job.media_path)
+    if not file_path.exists():
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Media file missing on server.")
+    media_type = "video/mp4" if file_path.suffix.lower() == ".mp4" else "image/png"
+    return FileResponse(file_path, media_type=media_type)
 
 
-@router.post("/run-now/{job_id}")
-def run_autopost_immediately(
+@router.get("/thumb/{job_id}")
+def get_autopilot_thumbnail(
     job_id: int,
-    current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
-) -> Dict[str, Any]:
-    """
-    Triggers immediate background execution of a scheduled Auto-Pilot item
-    (generates AI creative -> publishes to Instagram -> fires FCM push).
-    """
-    job = (
-        db.query(ScheduledAutoPost)
-        .filter(
-            ScheduledAutoPost.id == job_id,
-            ScheduledAutoPost.user_id == current_user.id,
-        )
-        .first()
-    )
+) -> FileResponse:
+    job = db.query(ScheduledAutoPost).filter(ScheduledAutoPost.id == job_id).first()
     if job is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Scheduled auto-post not found.",
-        )
-    if job.status not in ("scheduled", "failed"):
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"This item is already '{job.status}'.",
-        )
-
-    threading.Thread(
-        target=execute_autopilot_job_by_id,
-        args=(job.id,),
-        daemon=True,
-    ).start()
-    overview = build_autopilot_overview(db, current_user)
-    return {
-        "ok": True,
-        "status": "started",
-        "message": f"Auto-Pilot started generating '{job.campaign_title}'. You'll get a push notification once live!",
-        "overview": overview.model_dump(mode="json"),
-    }
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Auto-Pilot thumbnail not found.")
+    raw_path = job.thumbnail_path or (job.media_path if job.media_type != "video" else None)
+    if not raw_path:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Thumbnail not available.")
+    file_path = Path(raw_path)
+    if not file_path.exists():
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Thumbnail missing on server.")
+    media_type = "image/jpeg" if file_path.suffix.lower() in (".jpg", ".jpeg") else "image/png"
+    return FileResponse(file_path, media_type=media_type)
 
 
 @router.post("/cron-tick")

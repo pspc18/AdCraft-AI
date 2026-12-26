@@ -231,6 +231,12 @@ class AutoPilotSettings(Base):
     image_repeat_cadence = Column(String(20), default="daily", nullable=False)
     image_auto_instagram_post = Column(Boolean, default=True, nullable=False)
 
+    # Just-in-time next execution timestamps (no pre-created future rows!)
+    video_next_run_at = Column(DateTime(timezone=True), nullable=True)
+    image_next_run_at = Column(DateTime(timezone=True), nullable=True)
+    video_run_index = Column(Integer, default=0, nullable=False)
+    image_run_index = Column(Integer, default=0, nullable=False)
+
     last_run_at = Column(DateTime(timezone=True), nullable=True)
     created_at = Column(DateTime(timezone=True), default=utc_now, nullable=False)
     updated_at = Column(DateTime(timezone=True), default=utc_now, onupdate=utc_now, nullable=False)
@@ -249,7 +255,9 @@ class ScheduledAutoPost(Base):
     offer_text = Column(String(200), default="", nullable=False)
     caption = Column(Text, default="", nullable=False)
     scheduled_for = Column(DateTime(timezone=True), index=True, nullable=False)
-    status = Column(String(25), default="scheduled", nullable=False)  # scheduled|generating|posted|generated_only|failed|cancelled
+    status = Column(String(25), default="generating", nullable=False)  # generating|posted|generated_only|failed|cancelled
+    media_path = Column(String(400), nullable=True)
+    thumbnail_path = Column(String(400), nullable=True)
     instagram_media_id = Column(String(80), nullable=True)
     instagram_permalink = Column(String(400), nullable=True)
     error_message = Column(Text, nullable=True)

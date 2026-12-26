@@ -1,15 +1,18 @@
 """
-Autonomous AI Auto-Pilot Service:
-- Builds a smart, plan-quota-matched queue of upcoming AI Videos, Posters, and Banners
-  tailored to each user's BusinessProfile.
-- Respects either Smart Auto Peak-Engagement Times (IST) OR user's Custom Date & Time.
-- Executes due jobs automatically in the background: generates real AI media via Gemini,
-  auto-publishes directly to the user's connected Instagram account via Meta Graph API,
-  and sends live Firebase FCM Push Notifications + NotificationLog entries.
+Autonomous Just-In-Time AI Auto-Pilot Service:
+- Never pre-creates future tasks when settings are saved! Instead, stores the user's
+  separate Video & Image schedule rules (`video_next_run_at`, `image_next_run_at`).
+- Every 60s (or via `/api/autopilot/cron-tick`), checks due users and creates + executes
+  the AI Video / Poster / Banner job ON TIME tailored to the client's BusinessProfile
+  (business type, brand name, offer, language, colors & brand logo).
+- Persists finished Auto-Pilot media + video frame thumbnail so it shows live on the
+  client's Home Dashboard, auto-posts to Instagram per each media type's toggle, and
+  fires a Firebase FCM Push Notification + Workflow NotificationLog!
 """
 
 import logging
 import re
+import subprocess
 import threading
 import time
 import uuid
@@ -36,7 +39,7 @@ from app.schemas import (
     ScheduledAutoPostOut,
     VideoGenerateRequest,
 )
-from app.services.fcm_service import notify_user, notify_user_async
+from app.services.fcm_service import notify_user
 from app.services.gemini_service import (
     build_banner_prompt,
     build_video_prompt_and_script,
@@ -76,10 +79,9 @@ PEAK_HOURS_IMAGE_IST = [(11, 30), (13, 0), (17, 30)]  # 11:30 AM, 01:00 PM, 05:3
 
 def ensure_autopilot_columns() -> None:
     """
-    Safely adds new separate Video & Image Auto-Pilot columns on existing SQLite DBs
-    without wiping any user data.
+    Safely adds new Auto-Pilot columns on existing SQLite DBs without wiping user data.
     """
-    needed = {
+    settings_cols = {
         "video_schedule_mode": "VARCHAR(20) NOT NULL DEFAULT 'auto'",
         "video_preferred_date": "VARCHAR(20) NOT NULL DEFAULT ''",
         "video_preferred_time": "VARCHAR(16) NOT NULL DEFAULT '07:00 PM'",
@@ -90,21 +92,33 @@ def ensure_autopilot_columns() -> None:
         "image_preferred_time": "VARCHAR(16) NOT NULL DEFAULT '11:30 AM'",
         "image_repeat_cadence": "VARCHAR(20) NOT NULL DEFAULT 'daily'",
         "image_auto_instagram_post": "BOOLEAN NOT NULL DEFAULT 1",
+        "video_next_run_at": "DATETIME NULL",
+        "image_next_run_at": "DATETIME NULL",
+        "video_run_index": "INTEGER NOT NULL DEFAULT 0",
+        "image_run_index": "INTEGER NOT NULL DEFAULT 0",
+    }
+    post_cols = {
+        "media_path": "VARCHAR(400) NULL",
+        "thumbnail_path": "VARCHAR(400) NULL",
     }
     try:
         with engine.begin() as conn:
-            cols = {
-                row[1]
-                for row in conn.execute(text("PRAGMA table_info(autopilot_settings)")).fetchall()
-            }
-            if not cols:
-                return
-            for col_name, col_ddl in needed.items():
-                if col_name not in cols:
-                    conn.execute(
-                        text(f"ALTER TABLE autopilot_settings ADD COLUMN {col_name} {col_ddl}")
-                    )
-                    logger.info("[AutoPilot] Migrated column autopilot_settings.%s", col_name)
+            for tbl, needed in (
+                ("autopilot_settings", settings_cols),
+                ("scheduled_autoposts", post_cols),
+            ):
+                cols = {
+                    row[1]
+                    for row in conn.execute(text(f"PRAGMA table_info({tbl})")).fetchall()
+                }
+                if not cols:
+                    continue
+                for col_name, col_ddl in needed.items():
+                    if col_name not in cols:
+                        conn.execute(
+                            text(f"ALTER TABLE {tbl} ADD COLUMN {col_name} {col_ddl}")
+                        )
+                        logger.info("[AutoPilot] Migrated column %s.%s", tbl, col_name)
     except Exception:
         logger.exception("[AutoPilot] Column migration check failed")
 
@@ -148,7 +162,6 @@ def parse_time_flexible(raw: str, default_hour: int = 19, default_min: int = 0) 
     if not cleaned:
         return default_hour, default_min
 
-    # 12-hour format: "07:30 PM" / "7:30PM"
     m12 = re.match(r"^(\d{1,2}):(\d{2})\s*(AM|PM)$", cleaned)
     if m12:
         h = max(1, min(12, int(m12.group(1))))
@@ -160,7 +173,6 @@ def parse_time_flexible(raw: str, default_hour: int = 19, default_min: int = 0) 
             h24 = 12 if h == 12 else h + 12
         return h24, m
 
-    # 24-hour format: "19:30"
     m24 = re.match(r"^(\d{1,2}):(\d{2})$", cleaned)
     if m24:
         return max(0, min(23, int(m24.group(1)))), max(0, min(59, int(m24.group(2))))
@@ -218,6 +230,10 @@ def get_or_create_autopilot_settings(db: Session, user_id: int) -> AutoPilotSett
             image_preferred_time="11:30 AM",
             image_repeat_cadence="daily",
             image_auto_instagram_post=True,
+            video_next_run_at=None,
+            image_next_run_at=None,
+            video_run_index=0,
+            image_run_index=0,
             timezone_name="Asia/Kolkata",
         )
         db.add(row)
@@ -226,28 +242,118 @@ def get_or_create_autopilot_settings(db: Session, user_id: int) -> AutoPilotSett
     return row
 
 
-def _parse_custom_start_utc(
+def _compute_next_slot_utc(
+    *,
+    mode: str,
     preferred_date: str,
     preferred_time: str,
-    default_hour: int = 19,
-    default_min: int = 0,
+    cadence: str,
+    run_index: int,
+    default_hour: int,
+    default_min: int,
+    peak_slots: List[Tuple[int, int]],
+    advance_from_now: bool = False,
 ) -> datetime:
     now_ist = datetime.now(IST_TZ)
-    hour, minute = parse_time_flexible(preferred_time, default_hour=default_hour, default_min=default_min)
-    target_date = parse_date_flexible(preferred_date) or (now_ist + timedelta(days=1)).date()
+    step_days = _cadence_step_days(cadence)
 
-    candidate_ist = datetime(
-        target_date.year,
-        target_date.month,
-        target_date.day,
-        hour,
-        minute,
-        tzinfo=IST_TZ,
+    if mode == "custom":
+        hour, minute = parse_time_flexible(preferred_time, default_hour=default_hour, default_min=default_min)
+        if advance_from_now:
+            next_date = (now_ist + timedelta(days=step_days)).date()
+            return datetime(
+                next_date.year, next_date.month, next_date.day, hour, minute, tzinfo=IST_TZ
+            ).astimezone(timezone.utc)
+
+        target_date = parse_date_flexible(preferred_date) or (now_ist + timedelta(days=1)).date()
+        candidate_ist = datetime(
+            target_date.year, target_date.month, target_date.day, hour, minute, tzinfo=IST_TZ
+        )
+        while candidate_ist <= now_ist + timedelta(minutes=1):
+            candidate_ist = candidate_ist + timedelta(days=step_days)
+        return candidate_ist.astimezone(timezone.utc)
+
+    # Smart Auto Peak IST selection
+    ph, pm = peak_slots[run_index % len(peak_slots)]
+    if advance_from_now:
+        next_date = (now_ist + timedelta(days=step_days)).date()
+        return datetime(
+            next_date.year, next_date.month, next_date.day, ph, pm, tzinfo=IST_TZ
+        ).astimezone(timezone.utc)
+
+    # Try today's peak slot if still at least 15 minutes ahead, otherwise tomorrow
+    today_candidate = datetime(
+        now_ist.year, now_ist.month, now_ist.day, ph, pm, tzinfo=IST_TZ
     )
-    # If user picked a time that already passed today, move forward cleanly by 1 day
-    if candidate_ist <= now_ist + timedelta(minutes=2):
-        candidate_ist = candidate_ist + timedelta(days=1)
-    return candidate_ist.astimezone(timezone.utc)
+    if today_candidate > now_ist + timedelta(minutes=15):
+        return today_candidate.astimezone(timezone.utc)
+    tomorrow = (now_ist + timedelta(days=1)).date()
+    return datetime(
+        tomorrow.year, tomorrow.month, tomorrow.day, ph, pm, tzinfo=IST_TZ
+    ).astimezone(timezone.utc)
+
+
+def sync_autopilot_next_runs(db: Session, user: User, cfg_row: AutoPilotSettings) -> None:
+    """
+    Updates just-in-time `video_next_run_at` & `image_next_run_at` based on the saved settings.
+    NEVER pre-creates future ScheduledAutoPost rows — also cleans up any old legacy 'scheduled' rows!
+    """
+    db.query(ScheduledAutoPost).filter(
+        ScheduledAutoPost.user_id == user.id,
+        ScheduledAutoPost.status == "scheduled",
+    ).delete()
+
+    if not cfg_row.enabled:
+        cfg_row.video_next_run_at = None
+        cfg_row.image_next_run_at = None
+        db.commit()
+        db.refresh(cfg_row)
+        return
+
+    sub = get_or_create_subscription(db, user)
+    if sub.status == "expired":
+        cfg_row.video_next_run_at = None
+        cfg_row.image_next_run_at = None
+        db.commit()
+        db.refresh(cfg_row)
+        return
+
+    plan_cfg = PLAN_CATALOG.get(sub.plan_id, PLAN_CATALOG["trial"])
+    banner_allowed = bool(plan_cfg["features"].get("ai_banner_studio", False))
+
+    if cfg_row.auto_video_enabled and (sub.videos_limit - sub.videos_used) > 0:
+        cfg_row.video_next_run_at = _compute_next_slot_utc(
+            mode=cfg_row.video_schedule_mode,
+            preferred_date=cfg_row.video_preferred_date,
+            preferred_time=cfg_row.video_preferred_time,
+            cadence=cfg_row.video_repeat_cadence,
+            run_index=cfg_row.video_run_index or 0,
+            default_hour=19,
+            default_min=0,
+            peak_slots=PEAK_HOURS_VIDEO_IST,
+            advance_from_now=False,
+        )
+    else:
+        cfg_row.video_next_run_at = None
+
+    want_images = bool(cfg_row.auto_poster_enabled) or (bool(cfg_row.auto_banner_enabled) and banner_allowed)
+    if want_images and (sub.images_limit - sub.images_used) > 0:
+        cfg_row.image_next_run_at = _compute_next_slot_utc(
+            mode=cfg_row.image_schedule_mode,
+            preferred_date=cfg_row.image_preferred_date,
+            preferred_time=cfg_row.image_preferred_time,
+            cadence=cfg_row.image_repeat_cadence,
+            run_index=cfg_row.image_run_index or 0,
+            default_hour=11,
+            default_min=30,
+            peak_slots=PEAK_HOURS_IMAGE_IST,
+            advance_from_now=False,
+        )
+    else:
+        cfg_row.image_next_run_at = None
+
+    db.commit()
+    db.refresh(cfg_row)
 
 
 def _build_campaign_topics(profile: Optional[BusinessProfile]) -> List[Tuple[str, str]]:
@@ -264,156 +370,26 @@ def _build_campaign_topics(profile: Optional[BusinessProfile]) -> List[Tuple[str
     ]
 
 
-def rebuild_autopilot_schedule(db: Session, user: User, cfg_row: AutoPilotSettings) -> List[ScheduledAutoPost]:
-    """
-    Rebuilds pending future 'scheduled' slots independently for:
-      1) Videos (using video_schedule_mode / video_preferred_date / video_preferred_time / video_repeat_cadence)
-      2) Images — Posters & Banners (using image_schedule_mode / image_preferred_date / image_preferred_time / image_repeat_cadence)
-    Bounded strictly by active plan quotas while preserving posted/failed/generating history.
-    """
-    db.query(ScheduledAutoPost).filter(
-        ScheduledAutoPost.user_id == user.id,
-        ScheduledAutoPost.status == "scheduled",
-    ).delete()
-    db.commit()
-
-    if not cfg_row.enabled:
-        return []
-
-    sub = get_or_create_subscription(db, user)
-    if sub.status == "expired":
-        return []
-
-    plan_cfg = PLAN_CATALOG.get(sub.plan_id, PLAN_CATALOG["trial"])
-    banner_allowed = bool(plan_cfg["features"].get("ai_banner_studio", False))
-
-    videos_rem = max(0, sub.videos_limit - sub.videos_used)
-    images_rem = max(0, sub.images_limit - sub.images_used)
-
-    v_count = min(videos_rem, 4) if cfg_row.auto_video_enabled else 0
-    want_posters = bool(cfg_row.auto_poster_enabled)
-    want_banners = bool(cfg_row.auto_banner_enabled) and banner_allowed
-    img_count = min(images_rem, 6) if (want_posters or want_banners) else 0
-
-    if v_count == 0 and img_count == 0:
-        return []
-
-    profile = db.query(BusinessProfile).filter(BusinessProfile.user_id == user.id).first()
-    topics = _build_campaign_topics(profile)
-    brand = profile.business_name if profile else "Our Brand"
-    now_ist = datetime.now(IST_TZ)
-    days_left = max(
-        1,
-        int((_aware_utc(sub.expires_at) - datetime.now(timezone.utc)).total_seconds() // 86400),
-    )
-
-    created_jobs: List[ScheduledAutoPost] = []
-
-    # --- 1) Schedule Videos using Video Auto-Pilot Configuration ---
-    if v_count > 0:
-        if cfg_row.video_schedule_mode == "custom":
-            v_base_utc = _parse_custom_start_utc(
-                cfg_row.video_preferred_date,
-                cfg_row.video_preferred_time,
-                default_hour=19,
-                default_min=0,
-            )
-            v_step = _cadence_step_days(cfg_row.video_repeat_cadence)
-            for idx in range(v_count):
-                title, offer = topics[idx % len(topics)]
-                sched_utc = v_base_utc + timedelta(days=idx * v_step)
-                job = ScheduledAutoPost(
-                    user_id=user.id,
-                    media_type="video",
-                    aspect_ratio="9:16",
-                    campaign_title=title,
-                    offer_text=offer,
-                    caption=f"{title} — {offer}\n\n#AdCraftAI #{brand.replace(' ', '')} #ReelsIndia",
-                    scheduled_for=sched_utc,
-                    status="scheduled",
-                )
-                db.add(job)
-                created_jobs.append(job)
-        else:
-            v_spacing = max(1, min(5, days_left // max(1, v_count)))
-            v_start_day = (now_ist + timedelta(days=1)).date()
-            for idx in range(v_count):
-                title, offer = topics[idx % len(topics)]
-                slot_date = v_start_day + timedelta(days=idx * v_spacing)
-                ph, pm = PEAK_HOURS_VIDEO_IST[idx % len(PEAK_HOURS_VIDEO_IST)]
-                sched_ist = datetime(slot_date.year, slot_date.month, slot_date.day, ph, pm, tzinfo=IST_TZ)
-                job = ScheduledAutoPost(
-                    user_id=user.id,
-                    media_type="video",
-                    aspect_ratio="9:16",
-                    campaign_title=title,
-                    offer_text=offer,
-                    caption=f"{title} — {offer}\n\n#AdCraftAI #{brand.replace(' ', '')} #ReelsIndia",
-                    scheduled_for=sched_ist.astimezone(timezone.utc),
-                    status="scheduled",
-                )
-                db.add(job)
-                created_jobs.append(job)
-
-    # --- 2) Schedule Images (Posters & Banners) using Image Auto-Pilot Configuration ---
-    if img_count > 0:
-        img_types: List[Tuple[str, str]] = []
-        for idx in range(img_count):
-            if want_posters and want_banners:
-                img_types.append(("banner", "16:9") if idx % 2 == 1 else ("poster", "9:16"))
-            elif want_banners:
-                img_types.append(("banner", "16:9"))
-            else:
-                img_types.append(("poster", "9:16"))
-
-        if cfg_row.image_schedule_mode == "custom":
-            i_base_utc = _parse_custom_start_utc(
-                cfg_row.image_preferred_date,
-                cfg_row.image_preferred_time,
-                default_hour=11,
-                default_min=30,
-            )
-            i_step = _cadence_step_days(cfg_row.image_repeat_cadence)
-            for idx, (mtype, ratio) in enumerate(img_types):
-                title, offer = topics[(idx + 2) % len(topics)]
-                sched_utc = i_base_utc + timedelta(days=idx * i_step)
-                job = ScheduledAutoPost(
-                    user_id=user.id,
-                    media_type=mtype,
-                    aspect_ratio=ratio,
-                    campaign_title=title,
-                    offer_text=offer,
-                    caption=f"{title} — {offer}\n\n#AdCraftAI #{brand.replace(' ', '')} #BrandPoster",
-                    scheduled_for=sched_utc,
-                    status="scheduled",
-                )
-                db.add(job)
-                created_jobs.append(job)
-        else:
-            i_spacing = max(1, min(4, days_left // max(1, img_count)))
-            i_start_day = (now_ist + timedelta(days=1)).date()
-            for idx, (mtype, ratio) in enumerate(img_types):
-                title, offer = topics[(idx + 2) % len(topics)]
-                slot_date = i_start_day + timedelta(days=idx * i_spacing)
-                ph, pm = PEAK_HOURS_IMAGE_IST[idx % len(PEAK_HOURS_IMAGE_IST)]
-                sched_ist = datetime(slot_date.year, slot_date.month, slot_date.day, ph, pm, tzinfo=IST_TZ)
-                job = ScheduledAutoPost(
-                    user_id=user.id,
-                    media_type=mtype,
-                    aspect_ratio=ratio,
-                    campaign_title=title,
-                    offer_text=offer,
-                    caption=f"{title} — {offer}\n\n#AdCraftAI #{brand.replace(' ', '')} #BrandPoster",
-                    scheduled_for=sched_ist.astimezone(timezone.utc),
-                    status="scheduled",
-                )
-                db.add(job)
-                created_jobs.append(job)
-
-    db.commit()
-    for j in created_jobs:
-        db.refresh(j)
-    return created_jobs
+def _extract_video_thumbnail(video_path: Path, thumb_path: Path) -> bool:
+    try:
+        cmd = [
+            "ffmpeg",
+            "-y",
+            "-ss",
+            "00:00:01.0",
+            "-i",
+            str(video_path),
+            "-vframes",
+            "1",
+            "-q:v",
+            "3",
+            str(thumb_path),
+        ]
+        res = subprocess.run(cmd, capture_output=True, timeout=25)
+        return res.returncode == 0 and thumb_path.exists() and thumb_path.stat().st_size > 0
+    except Exception:
+        logger.warning("[AutoPilot] Thumbnail extraction failed for %s", video_path.name)
+        return False
 
 
 def build_autopilot_overview(
@@ -438,14 +414,15 @@ def build_autopilot_overview(
         else ("env-account" if ig_connected else None)
     )
 
-    jobs = (
+    # ONLY return actual generated / generating / posted Auto-Pilot creations (NEVER pre-created future tasks)
+    creations_rows = (
         db.query(ScheduledAutoPost)
         .filter(
             ScheduledAutoPost.user_id == user.id,
-            ScheduledAutoPost.status != "cancelled",
+            ScheduledAutoPost.status.in_(("generating", "posted", "generated_only", "failed")),
         )
-        .order_by(ScheduledAutoPost.scheduled_for.asc())
-        .limit(20)
+        .order_by(ScheduledAutoPost.created_at.desc())
+        .limit(12)
         .all()
     )
 
@@ -457,9 +434,47 @@ def build_autopilot_overview(
     v_cadence = cfg_row.video_repeat_cadence if cfg_row.video_repeat_cadence in valid_cadences else "every_2_days"
     i_cadence = cfg_row.image_repeat_cadence if cfg_row.image_repeat_cadence in valid_cadences else "daily"
 
-    scheduled_jobs = [j for j in jobs if j.status == "scheduled"]
-    posted_jobs = [j for j in jobs if j.status in ("posted", "generated_only")]
-    next_run_label = format_ist_label(scheduled_jobs[0].scheduled_for) if scheduled_jobs else None
+    v_next = _aware_utc(cfg_row.video_next_run_at) if cfg_row.enabled and cfg_row.video_next_run_at else None
+    i_next = _aware_utc(cfg_row.image_next_run_at) if cfg_row.enabled and cfg_row.image_next_run_at else None
+    earliest_candidates = [dt for dt in (v_next, i_next) if dt is not None]
+    earliest = min(earliest_candidates) if earliest_candidates else None
+
+    posted_count = sum(1 for j in creations_rows if j.status == "posted")
+
+    creations_out: List[ScheduledAutoPostOut] = []
+    for j in creations_rows:
+        has_media = bool(j.media_path and Path(j.media_path).exists())
+        has_thumb = bool(j.thumbnail_path and Path(j.thumbnail_path).exists())
+        ver = int(j.executed_at.timestamp()) if j.executed_at else j.id
+        media_url = f"{settings.API_V1_PREFIX}/autopilot/media/{j.id}?v={ver}" if has_media else None
+        thumb_url = (
+            f"{settings.API_V1_PREFIX}/autopilot/thumb/{j.id}?v={ver}"
+            if has_thumb
+            else (media_url if (has_media and j.media_type != "video") else None)
+        )
+        creations_out.append(
+            ScheduledAutoPostOut(
+                id=j.id,
+                media_type=j.media_type,
+                aspect_ratio=j.aspect_ratio,
+                campaign_title=j.campaign_title,
+                offer_text=j.offer_text,
+                scheduled_for=j.executed_at or j.scheduled_for,
+                scheduled_ist_label=format_ist_label(j.executed_at or j.scheduled_for),
+                status=j.status,
+                auto_post_instagram=(
+                    bool(cfg_row.video_auto_instagram_post)
+                    if j.media_type == "video"
+                    else bool(cfg_row.image_auto_instagram_post)
+                ),
+                media_url=media_url,
+                thumbnail_url=thumb_url,
+                instagram_media_id=j.instagram_media_id,
+                instagram_permalink=j.instagram_permalink,
+                error_message=j.error_message,
+                executed_at=j.executed_at,
+            )
+        )
 
     return AutoPilotOverviewResponse(
         settings=AutoPilotSettingsIn(
@@ -467,7 +482,7 @@ def build_autopilot_overview(
             auto_video_enabled=bool(cfg_row.auto_video_enabled),
             auto_poster_enabled=bool(cfg_row.auto_poster_enabled),
             auto_banner_enabled=bool(cfg_row.auto_banner_enabled),
-            auto_instagram_post=bool(cfg_row.auto_instagram_post),
+            auto_instagram_post=bool(cfg_row.video_auto_instagram_post or cfg_row.image_auto_instagram_post),
             video_schedule_mode="custom" if cfg_row.video_schedule_mode == "custom" else "auto",
             video_preferred_date=normalize_date_dmy(cfg_row.video_preferred_date or cfg_row.preferred_date or ""),
             video_preferred_time=normalize_time_12h(cfg_row.video_preferred_time or cfg_row.preferred_time or "07:00 PM", 19, 0),
@@ -487,40 +502,23 @@ def build_autopilot_overview(
         videos_remaining=max(0, sub.videos_limit - sub.videos_used),
         images_remaining=max(0, sub.images_limit - sub.images_used),
         can_auto_banner=can_auto_banner,
-        scheduled_count=len(scheduled_jobs),
-        posted_count=len(posted_jobs),
-        next_run_label=next_run_label,
-        schedule=[
-            ScheduledAutoPostOut(
-                id=j.id,
-                media_type=j.media_type,
-                aspect_ratio=j.aspect_ratio,
-                campaign_title=j.campaign_title,
-                offer_text=j.offer_text,
-                scheduled_for=j.scheduled_for,
-                scheduled_ist_label=format_ist_label(j.scheduled_for),
-                status=j.status,
-                auto_post_instagram=(
-                    bool(cfg_row.video_auto_instagram_post)
-                    if j.media_type == "video"
-                    else bool(cfg_row.image_auto_instagram_post)
-                ),
-                instagram_media_id=j.instagram_media_id,
-                instagram_permalink=j.instagram_permalink,
-                error_message=j.error_message,
-                executed_at=j.executed_at,
-            )
-            for j in jobs
-        ],
+        posted_count=posted_count,
+        next_video_run_label=format_ist_label(v_next) if v_next else None,
+        next_image_run_label=format_ist_label(i_next) if i_next else None,
+        next_run_label=format_ist_label(earliest) if earliest else None,
+        creations=creations_out,
         message=message,
     )
 
 
 def execute_autopilot_job_by_id(job_id: int) -> None:
     """
-    Executes a single ScheduledAutoPost end-to-end:
-    Generates real AI Video / Poster / Banner from user's BusinessProfile, consumes quota,
-    auto-publishes to Instagram if enabled & connected, and fires FCM Push + NotificationLog.
+    Executes a single Auto-Pilot creation end-to-end RIGHT AT ITS SCHEDULED TIME:
+    1. Generates real AI Video / Poster / Banner tailored to user's BusinessProfile + Brand Logo.
+    2. Saves finished media + thumbnail under `storage/autopilot_media/user_<id>/` so it appears
+       on the user's Home Dashboard.
+    3. Auto-posts to Instagram if that media type's IG Auto-Post toggle is ON & IG is connected.
+    4. Sends Firebase FCM Push Notification + saves Workflow NotificationLog.
     """
     with _EXEC_LOCK:
         if job_id in _EXECUTING_JOB_IDS:
@@ -532,7 +530,7 @@ def execute_autopilot_job_by_id(job_id: int) -> None:
     quota_consumed_kind: Optional[str] = None
     try:
         job = db.query(ScheduledAutoPost).filter(ScheduledAutoPost.id == job_id).first()
-        if job is None or job.status not in ("scheduled", "failed"):
+        if job is None or job.status not in ("generating", "scheduled", "failed"):
             return
 
         user = db.query(User).filter(User.id == job.user_id).first()
@@ -561,7 +559,7 @@ def execute_autopilot_job_by_id(job_id: int) -> None:
                 category="autopilot_failed",
                 title="⚠️ Auto-Pilot Paused (Plan Quota)",
                 body=job.error_message[:200],
-                data={"screen": "Profile", "job_id": job.id},
+                data={"screen": "Subscription", "job_id": job.id},
                 channel_id="adcraft_default",
             )
             return
@@ -587,8 +585,18 @@ def execute_autopilot_job_by_id(job_id: int) -> None:
         )
         ig_handle = f"@{ig_conn.username}" if ig_conn and ig_conn.username else "Instagram"
 
-        token_hex = uuid.uuid4().hex
+        user_media_dir = settings.AUTOPILOT_MEDIA_DIR / f"user_{user.id}"
+        user_media_dir.mkdir(parents=True, exist_ok=True)
+        token_hex = uuid.uuid4().hex[:12]
+
         if job.media_type == "video":
+            brand_extra = (
+                f"Tailored specifically for {profile.business_name} ({profile.industry_category}), "
+                f"brand tone: {profile.brand_tone}, target audience: {profile.target_audience}, "
+                f"brand colors: {profile.primary_color} & {profile.secondary_color}."
+                if profile
+                else "High-converting commercial Reel tailored to business."
+            )
             vid_req = VideoGenerateRequest(
                 campaign_title=job.campaign_title,
                 offer_text=job.offer_text or job.campaign_title,
@@ -596,7 +604,7 @@ def execute_autopilot_job_by_id(job_id: int) -> None:
                 aspect_ratio="9:16",
                 duration_seconds=8,
                 generate_audio=True,
-                custom_instructions="Auto-Pilot high-converting commercial Reel tailored to business.",
+                custom_instructions=f"Auto-Pilot commercial Reel. {brand_extra}",
             )
             visual_prompt, _ = build_video_prompt_and_script(profile, vid_req)
             inter_id, _ = start_omni_video_job(
@@ -608,17 +616,16 @@ def execute_autopilot_job_by_id(job_id: int) -> None:
             consume_quota(db, user, "video")
             quota_consumed_kind = "video"
 
-            # Poll Gemini Omni up to 5 minutes
             deadline = time.time() + 300
-            raw_mp4 = settings.TEMP_IG_DIR / f"ap_{token_hex}.mp4"
-            temp_files.append(raw_mp4)
+            final_mp4 = user_media_dir / f"ap_video_{job.id}_{token_hex}.mp4"
+            thumb_jpg = user_media_dir / f"ap_video_{job.id}_{token_hex}.jpg"
             completed = False
             while time.time() < deadline:
                 time.sleep(8)
                 inter = poll_omni_video_job(inter_id)
                 st = getattr(inter, "status", "in_progress")
                 if st == "completed":
-                    save_omni_video_to_temp(inter, str(raw_mp4))
+                    save_omni_video_to_temp(inter, str(final_mp4))
                     completed = True
                     break
                 if st not in ("in_progress", "requires_action"):
@@ -629,18 +636,22 @@ def execute_autopilot_job_by_id(job_id: int) -> None:
 
             logo_path = Path(profile.logo_path) if profile and profile.logo_path else None
             postprocess_reel_with_ffmpeg(
-                clip_paths=[raw_mp4],
-                output_path=raw_mp4,
+                clip_paths=[final_mp4],
+                output_path=final_mp4,
                 logo_path=logo_path if logo_path and logo_path.exists() else None,
                 headline_text=job.campaign_title,
                 cta_text=job.offer_text,
             )
 
+            job.media_path = str(final_mp4)
+            if _extract_video_thumbnail(final_mp4, thumb_jpg):
+                job.thumbnail_path = str(thumb_jpg)
+
             if cfg_row.video_auto_instagram_post and ig_user_id and ig_token:
                 media_id, permalink = publish_reel_resumable(
                     ig_user_id=ig_user_id,
                     access_token=ig_token,
-                    video_path=raw_mp4,
+                    video_path=final_mp4,
                     caption=job.caption,
                     share_to_feed=True,
                 )
@@ -655,8 +666,8 @@ def execute_autopilot_job_by_id(job_id: int) -> None:
                     user.id,
                     category="autopilot_posted",
                     title="🤖 Auto-Pilot Reel Posted on Instagram!",
-                    body=f"'{job.campaign_title}' was auto-generated & published live on {ig_handle}.",
-                    data={"screen": "MyCreations", "permalink": permalink or ""},
+                    body=f"'{job.campaign_title}' was auto-generated with your brand logo & published live on {ig_handle}. View it on your Dashboard!",
+                    data={"screen": "Home", "autopilot_job_id": job.id, "permalink": permalink or ""},
                     channel_id="social_publish",
                 )
             else:
@@ -673,9 +684,9 @@ def execute_autopilot_job_by_id(job_id: int) -> None:
                     db,
                     user.id,
                     category="video_ready",
-                    title="🤖 Auto-Pilot Video Generated!",
-                    body=f"'{job.campaign_title}' was auto-created. {vid_reason}",
-                    data={"screen": "Profile"},
+                    title="🤖 Auto-Pilot Video Ready on Dashboard!",
+                    body=f"'{job.campaign_title}' was auto-created with your branding. {vid_reason}",
+                    data={"screen": "Home", "autopilot_job_id": job.id},
                     channel_id="video_renders",
                 )
         else:
@@ -685,20 +696,25 @@ def execute_autopilot_job_by_id(job_id: int) -> None:
                 offer_text=job.offer_text or job.campaign_title,
                 language=lang,
                 aspect_ratio=job.aspect_ratio if job.aspect_ratio in ("9:16", "1:1", "16:9", "4:5") else "9:16",
-                custom_instructions=f"Auto-Pilot luxury promotional {job.media_type} tailored to business.",
+                custom_instructions=(
+                    f"Auto-Pilot luxury promotional {job.media_type} tailored to "
+                    f"{profile.business_name if profile else 'business'} ({profile.industry_category if profile else 'General'})."
+                ),
             )
             prompt = build_banner_prompt(profile, banner_req)
             img_bytes, _ = generate_banner_bytes(prompt=prompt, aspect_ratio=banner_req.aspect_ratio)
             consume_quota(db, user, "image")
             quota_consumed_kind = "image"
 
-            raw_png = settings.TEMP_IG_DIR / f"ap_{token_hex}.png"
-            jpg_path = settings.TEMP_IG_DIR / f"ap_{token_hex}.jpg"
-            temp_files.extend([raw_png, jpg_path])
-            raw_png.write_bytes(img_bytes)
+            final_png = user_media_dir / f"ap_{job.media_type}_{job.id}_{token_hex}.png"
+            final_png.write_bytes(img_bytes)
+            job.media_path = str(final_png)
+            job.thumbnail_path = str(final_png)
 
             if cfg_row.image_auto_instagram_post and ig_user_id and ig_token:
-                convert_to_instagram_jpeg(raw_png, jpg_path)
+                jpg_path = settings.TEMP_IG_DIR / f"ap_{token_hex}.jpg"
+                temp_files.append(jpg_path)
+                convert_to_instagram_jpeg(final_png, jpg_path)
                 pub_base = settings.PUBLIC_BASE_URL.strip().rstrip("/")
                 public_temp_url = (
                     f"{pub_base}{settings.API_V1_PREFIX}/instagram/temp/{jpg_path.name}"
@@ -725,8 +741,8 @@ def execute_autopilot_job_by_id(job_id: int) -> None:
                     user.id,
                     category="autopilot_posted",
                     title=f"🤖 Auto-Pilot {job.media_type.title()} Live on Instagram!",
-                    body=f"'{job.campaign_title}' was auto-designed & posted to {ig_handle} ({placement}).",
-                    data={"screen": "MyCreations", "permalink": permalink or ""},
+                    body=f"'{job.campaign_title}' was auto-designed & posted to {ig_handle} ({placement}). View it on your Dashboard!",
+                    data={"screen": "Home", "autopilot_job_id": job.id, "permalink": permalink or ""},
                     channel_id="social_publish",
                 )
             else:
@@ -743,9 +759,9 @@ def execute_autopilot_job_by_id(job_id: int) -> None:
                     db,
                     user.id,
                     category="poster_ready",
-                    title=f"🤖 Auto-Pilot {job.media_type.title()} Created!",
+                    title=f"🤖 Auto-Pilot {job.media_type.title()} Ready on Dashboard!",
                     body=f"'{job.campaign_title}' was auto-generated. {img_reason}",
-                    data={"screen": "Profile"},
+                    data={"screen": "Home", "autopilot_job_id": job.id},
                     channel_id="adcraft_default",
                 )
 
@@ -766,7 +782,7 @@ def execute_autopilot_job_by_id(job_id: int) -> None:
                     category="autopilot_failed",
                     title="⚠️ Auto-Pilot Run Failed",
                     body=f"Could not complete '{job.campaign_title}': {str(exc)[:140]}",
-                    data={"screen": "Profile", "job_id": job.id},
+                    data={"screen": "Home", "job_id": job.id},
                     channel_id="adcraft_default",
                 )
         except Exception:
@@ -781,34 +797,133 @@ def execute_autopilot_job_by_id(job_id: int) -> None:
 
 def process_due_autopilot_jobs() -> int:
     """
-    Finds all ScheduledAutoPost rows whose scheduled_for <= now (UTC) for users with
-    Auto-Pilot enabled, and dispatches each on a background worker thread.
+    Just-In-Time Scheduler:
+    Scans users with Auto-Pilot enabled and creates + dispatches a Video or Image
+    task ONLY when its scheduled Date & Time (`video_next_run_at` / `image_next_run_at`)
+    has arrived! Immediately advances the next run slot so nothing ever double-fires.
     """
     db = SessionLocal()
     dispatched = 0
     try:
         now = datetime.now(timezone.utc)
-        due_rows = (
-            db.query(ScheduledAutoPost)
-            .join(AutoPilotSettings, AutoPilotSettings.user_id == ScheduledAutoPost.user_id)
-            .filter(
-                AutoPilotSettings.enabled.is_(True),
-                ScheduledAutoPost.status == "scheduled",
-                ScheduledAutoPost.scheduled_for <= now,
-            )
-            .order_by(ScheduledAutoPost.scheduled_for.asc())
-            .limit(5)
+        active_cfgs = (
+            db.query(AutoPilotSettings)
+            .filter(AutoPilotSettings.enabled.is_(True))
             .all()
         )
-        for row in due_rows:
-            threading.Thread(
-                target=execute_autopilot_job_by_id,
-                args=(row.id,),
-                daemon=True,
-            ).start()
-            dispatched += 1
+        for cfg_row in active_cfgs:
+            user = db.query(User).filter(User.id == cfg_row.user_id).first()
+            if user is None:
+                continue
+            sub = get_or_create_subscription(db, user)
+            if sub.status == "expired":
+                continue
+
+            plan_cfg = PLAN_CATALOG.get(sub.plan_id, PLAN_CATALOG["trial"])
+            banner_allowed = bool(plan_cfg["features"].get("ai_banner_studio", False))
+            profile = db.query(BusinessProfile).filter(BusinessProfile.user_id == user.id).first()
+            topics = _build_campaign_topics(profile)
+            brand = profile.business_name if profile else "Our Brand"
+
+            # 1) Video due check — create task JUST IN TIME
+            if (
+                cfg_row.auto_video_enabled
+                and cfg_row.video_next_run_at is not None
+                and _aware_utc(cfg_row.video_next_run_at) <= now
+            ):
+                if (sub.videos_limit - sub.videos_used) > 0:
+                    idx = cfg_row.video_run_index or 0
+                    title, offer = topics[idx % len(topics)]
+                    job = ScheduledAutoPost(
+                        user_id=user.id,
+                        media_type="video",
+                        aspect_ratio="9:16",
+                        campaign_title=title,
+                        offer_text=offer,
+                        caption=f"{title} — {offer}\n\n#AdCraftAI #{brand.replace(' ', '')} #ReelsIndia",
+                        scheduled_for=now,
+                        status="generating",
+                    )
+                    db.add(job)
+                    cfg_row.video_run_index = idx + 1
+                    cfg_row.video_next_run_at = _compute_next_slot_utc(
+                        mode=cfg_row.video_schedule_mode,
+                        preferred_date=cfg_row.video_preferred_date,
+                        preferred_time=cfg_row.video_preferred_time,
+                        cadence=cfg_row.video_repeat_cadence,
+                        run_index=idx + 1,
+                        default_hour=19,
+                        default_min=0,
+                        peak_slots=PEAK_HOURS_VIDEO_IST,
+                        advance_from_now=True,
+                    )
+                    db.commit()
+                    db.refresh(job)
+                    threading.Thread(
+                        target=execute_autopilot_job_by_id,
+                        args=(job.id,),
+                        daemon=True,
+                    ).start()
+                    dispatched += 1
+                else:
+                    cfg_row.video_next_run_at = None
+                    db.commit()
+
+            # 2) Images (Poster / Banner) due check — create task JUST IN TIME
+            want_posters = bool(cfg_row.auto_poster_enabled)
+            want_banners = bool(cfg_row.auto_banner_enabled) and banner_allowed
+            if (
+                (want_posters or want_banners)
+                and cfg_row.image_next_run_at is not None
+                and _aware_utc(cfg_row.image_next_run_at) <= now
+            ):
+                if (sub.images_limit - sub.images_used) > 0:
+                    idx = cfg_row.image_run_index or 0
+                    if want_posters and want_banners:
+                        mtype, ratio = ("banner", "16:9") if idx % 2 == 1 else ("poster", "9:16")
+                    elif want_banners:
+                        mtype, ratio = ("banner", "16:9")
+                    else:
+                        mtype, ratio = ("poster", "9:16")
+
+                    title, offer = topics[(idx + 2) % len(topics)]
+                    job = ScheduledAutoPost(
+                        user_id=user.id,
+                        media_type=mtype,
+                        aspect_ratio=ratio,
+                        campaign_title=title,
+                        offer_text=offer,
+                        caption=f"{title} — {offer}\n\n#AdCraftAI #{brand.replace(' ', '')} #BrandPoster",
+                        scheduled_for=now,
+                        status="generating",
+                    )
+                    db.add(job)
+                    cfg_row.image_run_index = idx + 1
+                    cfg_row.image_next_run_at = _compute_next_slot_utc(
+                        mode=cfg_row.image_schedule_mode,
+                        preferred_date=cfg_row.image_preferred_date,
+                        preferred_time=cfg_row.image_preferred_time,
+                        cadence=cfg_row.image_repeat_cadence,
+                        run_index=idx + 1,
+                        default_hour=11,
+                        default_min=30,
+                        peak_slots=PEAK_HOURS_IMAGE_IST,
+                        advance_from_now=True,
+                    )
+                    db.commit()
+                    db.refresh(job)
+                    threading.Thread(
+                        target=execute_autopilot_job_by_id,
+                        args=(job.id,),
+                        daemon=True,
+                    ).start()
+                    dispatched += 1
+                else:
+                    cfg_row.image_next_run_at = None
+                    db.commit()
+
     except Exception:
-        logger.exception("[AutoPilot] Error scanning due jobs")
+        logger.exception("[AutoPilot] Error scanning due schedules")
     finally:
         db.close()
     return dispatched
@@ -816,8 +931,8 @@ def process_due_autopilot_jobs() -> int:
 
 def start_autopilot_background_scheduler() -> None:
     """
-    Lightweight background daemon checking for due Auto-Pilot posts every 60 seconds.
-    Safe across reloads & zero external Celery/Redis infrastructure required!
+    Lightweight background daemon checking every 60 seconds whether any user's
+    scheduled Video or Image Auto-Pilot time has arrived.
     """
     global _SCHEDULER_STARTED
     with _SCHEDULER_LOCK:
@@ -826,7 +941,7 @@ def start_autopilot_background_scheduler() -> None:
         _SCHEDULER_STARTED = True
 
     def _loop() -> None:
-        logger.info("[AutoPilot] Background scheduler thread started (60s interval).")
+        logger.info("[AutoPilot] Just-In-Time background scheduler started (60s interval).")
         while True:
             time.sleep(60)
             process_due_autopilot_jobs()
