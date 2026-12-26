@@ -23,6 +23,11 @@ class Settings(BaseSettings):
     JWT_EXPIRE_MINUTES: int = 10080  # 7 days
     MOCK_OTP: str = "1234"
 
+    # Super Admin Web Console Credentials
+    ADMIN_USERNAME: str = "admin"
+    ADMIN_PASSWORD: str = "AdCraft@2026"
+    ADMIN_JWT_EXPIRE_HOURS: int = 24
+
     # WhatsApp OTP (Chatway Gateway)
     WHATSAPP_OTP_ENABLED: bool = True
     OTP_EXPIRE_MINUTES: int = 5

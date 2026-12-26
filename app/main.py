@@ -5,7 +5,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from app.config import get_settings
 from app.database import Base, engine
 from app import models as _models  # noqa: F401 - ensure all SQLAlchemy tables register
-from app.routers import auth, autopilot, business, generate, instagram, legal, notifications, samples, subscription
+from app.routers import admin, auth, autopilot, business, generate, instagram, legal, notifications, samples, subscription
 from app.services.autopilot_service import (
     ensure_autopilot_columns,
     start_autopilot_background_scheduler,
@@ -37,6 +37,8 @@ app.add_middleware(
 )
 
 app.include_router(legal.router)
+app.include_router(admin.admin_page_router)
+app.include_router(admin.router, prefix=settings.API_V1_PREFIX)
 app.include_router(auth.router, prefix=settings.API_V1_PREFIX)
 app.include_router(business.router, prefix=settings.API_V1_PREFIX)
 app.include_router(generate.router, prefix=settings.API_V1_PREFIX)

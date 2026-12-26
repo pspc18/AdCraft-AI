@@ -33,3 +33,23 @@ def decode_access_token(token: str) -> Optional[Dict[str, Any]]:
 
 def verify_mock_otp(otp: str) -> bool:
     return otp.strip() in {settings.MOCK_OTP, "123456", "1234"}
+
+
+def create_admin_access_token(username: str) -> str:
+    now = datetime.now(timezone.utc)
+    expire = now + timedelta(hours=max(1, int(settings.ADMIN_JWT_EXPIRE_HOURS)))
+    payload: Dict[str, Any] = {
+        "sub": f"admin:{username}",
+        "role": "super_admin",
+        "username": username,
+        "iat": now,
+        "exp": expire,
+    }
+    return jwt.encode(payload, settings.JWT_SECRET, algorithm=settings.JWT_ALGORITHM)
+
+
+def decode_admin_access_token(token: str) -> Optional[Dict[str, Any]]:
+    payload = decode_access_token(token)
+    if not payload or payload.get("role") != "super_admin":
+        return None
+    return payload

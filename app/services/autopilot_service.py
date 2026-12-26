@@ -101,9 +101,13 @@ def ensure_autopilot_columns() -> None:
         "media_path": "VARCHAR(400) NULL",
         "thumbnail_path": "VARCHAR(400) NULL",
     }
+    user_cols = {
+        "is_active": "BOOLEAN NOT NULL DEFAULT 1",
+    }
     try:
         with engine.begin() as conn:
             for tbl, needed in (
+                ("users", user_cols),
                 ("autopilot_settings", settings_cols),
                 ("scheduled_autoposts", post_cols),
             ):
@@ -550,7 +554,7 @@ def execute_autopilot_job_by_id(job_id: int) -> None:
             return
 
         user = db.query(User).filter(User.id == job.user_id).first()
-        if user is None:
+        if user is None or not getattr(user, "is_active", True):
             return
 
         cfg_row = get_or_create_autopilot_settings(db, user.id)
@@ -829,7 +833,7 @@ def process_due_autopilot_jobs() -> int:
         )
         for cfg_row in active_cfgs:
             user = db.query(User).filter(User.id == cfg_row.user_id).first()
-            if user is None:
+            if user is None or not getattr(user, "is_active", True):
                 continue
             sub = get_or_create_subscription(db, user)
             if sub.status == "expired":

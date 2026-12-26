@@ -48,6 +48,11 @@ def send_otp(
     with 5-minute expiry, and delivers it live to the user's WhatsApp via Chatway.
     """
     existing_user = db.query(User).filter(User.phone == payload.phone).first()
+    if existing_user is not None and not getattr(existing_user, "is_active", True):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Your account has been deactivated by admin. Please contact support to reactivate.",
+        )
     biz_name = None
     if existing_user is not None:
         profile = (
@@ -224,6 +229,11 @@ def verify_otp(payload: VerifyOtpRequest, db: Session = Depends(get_db)) -> Auth
             latest_otp.is_used = True
 
     user = db.query(User).filter(User.phone == payload.phone).first()
+    if user is not None and not getattr(user, "is_active", True):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Your account has been deactivated by admin. Please contact support to reactivate.",
+        )
     is_new_user = False
     if user is None:
         is_new_user = True

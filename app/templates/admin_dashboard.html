@@ -1,0 +1,1455 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>AdCraft AI — Super Admin Command Center</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+  <style>
+    :root {
+      --bg: #070812;
+      --bg-glow-1: rgba(99, 102, 241, 0.20);
+      --bg-glow-2: rgba(6, 182, 212, 0.14);
+      --surface: #0F1328;
+      --surface-2: #151A36;
+      --surface-hover: #1B2145;
+      --border: rgba(148, 163, 184, 0.14);
+      --border-bright: rgba(99, 102, 241, 0.42);
+      --text: #F8FAFC;
+      --text-2: #94A3B8;
+      --text-3: #64748B;
+      --primary: #6366F1;
+      --secondary: #06B6D4;
+      --primary-soft: rgba(99, 102, 241, 0.16);
+      --cyan-soft: rgba(6, 182, 212, 0.15);
+      --success: #10B981;
+      --success-soft: rgba(16, 185, 129, 0.15);
+      --warning: #F59E0B;
+      --warning-soft: rgba(245, 158, 11, 0.16);
+      --danger: #F43F5E;
+      --danger-soft: rgba(244, 63, 94, 0.15);
+      --grad: linear-gradient(135deg, #6366F1 0%, #3B82F6 50%, #06B6D4 100%);
+      --shadow: 0 18px 45px rgba(0, 0, 0, 0.42);
+    }
+
+    html[data-theme="light"] {
+      --bg: #F4F7FB;
+      --bg-glow-1: rgba(99, 102, 241, 0.09);
+      --bg-glow-2: rgba(6, 182, 212, 0.08);
+      --surface: #FFFFFF;
+      --surface-2: #F8FAFC;
+      --surface-hover: #EEF2FF;
+      --border: #E2E8F0;
+      --border-bright: rgba(79, 70, 229, 0.35);
+      --text: #0F172A;
+      --text-2: #475569;
+      --text-3: #64748B;
+      --primary: #4F46E5;
+      --secondary: #0891B2;
+      --primary-soft: rgba(79, 70, 229, 0.10);
+      --cyan-soft: rgba(8, 145, 178, 0.10);
+      --success: #059669;
+      --success-soft: rgba(5, 150, 105, 0.12);
+      --warning: #D97706;
+      --warning-soft: rgba(217, 119, 6, 0.13);
+      --danger: #E11D48;
+      --danger-soft: rgba(225, 29, 72, 0.11);
+      --grad: linear-gradient(135deg, #4F46E5 0%, #2563EB 50%, #0891B2 100%);
+      --shadow: 0 12px 32px rgba(15, 23, 42, 0.07);
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      min-height: 100vh;
+      background-image:
+        radial-gradient(600px circle at 10% 0%, var(--bg-glow-1), transparent 60%),
+        radial-gradient(500px circle at 95% 15%, var(--bg-glow-2), transparent 60%);
+      background-attachment: fixed;
+    }
+
+    /* Login Overlay */
+    #login-view {
+      min-height: 100vh;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 24px;
+    }
+    .login-card {
+      width: 100%;
+      max-width: 420px;
+      background: var(--surface);
+      border: 1.5px solid var(--border-bright);
+      border-radius: 24px;
+      padding: 34px 30px;
+      box-shadow: var(--shadow);
+    }
+    .brand-mark {
+      display: inline-flex;
+      align-items: center;
+      gap: 11px;
+      margin-bottom: 18px;
+    }
+    .brand-orb {
+      width: 42px;
+      height: 42px;
+      border-radius: 13px;
+      background: var(--grad);
+      display: grid;
+      place-items: center;
+      color: #fff;
+      font-weight: 800;
+      font-size: 18px;
+      box-shadow: 0 8px 24px rgba(99, 102, 241, 0.35);
+    }
+    .brand-title { font-weight: 800; font-size: 18px; letter-spacing: -0.3px; }
+    .brand-sub { font-size: 10.5px; font-weight: 700; letter-spacing: 1.4px; color: var(--secondary); text-transform: uppercase; }
+
+    .field { margin-bottom: 15px; }
+    .field label {
+      display: block;
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--text-2);
+      margin-bottom: 6px;
+    }
+    .input, select {
+      width: 100%;
+      padding: 11px 13px;
+      border-radius: 12px;
+      border: 1px solid var(--border);
+      background: var(--surface-2);
+      color: var(--text);
+      font-family: inherit;
+      font-size: 13.5px;
+      outline: none;
+      transition: border-color .15s ease;
+    }
+    .input:focus, select:focus { border-color: var(--primary); }
+
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 7px;
+      padding: 10px 16px;
+      border-radius: 12px;
+      border: 1px solid transparent;
+      font-family: inherit;
+      font-size: 13px;
+      font-weight: 700;
+      cursor: pointer;
+      transition: transform .12s ease, opacity .15s ease, background .15s ease;
+    }
+    .btn:active { transform: scale(0.98); }
+    .btn:disabled { opacity: 0.55; cursor: not-allowed; }
+    .btn-primary { background: var(--grad); color: #fff; box-shadow: 0 8px 22px rgba(99, 102, 241, 0.3); }
+    .btn-secondary { background: var(--surface-2); color: var(--text); border-color: var(--border); }
+    .btn-secondary:hover { background: var(--surface-hover); }
+    .btn-danger { background: var(--danger-soft); color: var(--danger); border-color: rgba(244,63,94,0.35); }
+    .btn-success { background: var(--success-soft); color: var(--success); border-color: rgba(16,185,129,0.35); }
+    .btn-sm { padding: 6px 11px; font-size: 11.5px; border-radius: 9px; }
+
+    /* Shell Layout */
+    #app-view { display: none; min-height: 100vh; }
+    .shell { display: flex; min-height: 100vh; }
+    .sidebar {
+      width: 256px;
+      background: var(--surface);
+      border-right: 1px solid var(--border);
+      padding: 20px 14px;
+      display: flex;
+      flex-direction: column;
+      position: sticky;
+      top: 0;
+      height: 100vh;
+      flex-shrink: 0;
+    }
+    .nav-group-lbl {
+      font-size: 10px;
+      font-weight: 700;
+      letter-spacing: 1.3px;
+      color: var(--text-3);
+      margin: 14px 10px 8px;
+      text-transform: uppercase;
+    }
+    .nav-btn {
+      width: 100%;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding: 11px 12px;
+      border-radius: 12px;
+      border: 1px solid transparent;
+      background: transparent;
+      color: var(--text-2);
+      font-family: inherit;
+      font-size: 13.5px;
+      font-weight: 600;
+      cursor: pointer;
+      margin-bottom: 4px;
+      text-align: left;
+      transition: all .15s ease;
+    }
+    .nav-btn:hover { background: var(--surface-hover); color: var(--text); }
+    .nav-btn.active {
+      background: var(--primary-soft);
+      border-color: var(--border-bright);
+      color: var(--text);
+    }
+    .nav-badge {
+      margin-left: auto;
+      padding: 2px 7px;
+      border-radius: 999px;
+      font-size: 10.5px;
+      font-weight: 700;
+      background: var(--surface-2);
+      color: var(--text-2);
+    }
+    .nav-btn.active .nav-badge { background: var(--primary); color: #fff; }
+    .sidebar-foot {
+      margin-top: auto;
+      padding-top: 14px;
+      border-top: 1px solid var(--border);
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+    .topbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 16px 26px;
+      border-bottom: 1px solid var(--border);
+      background: var(--surface);
+      position: sticky;
+      top: 0;
+      z-index: 20;
+    }
+    .page-head h1 { font-size: 20px; font-weight: 800; letter-spacing: -0.3px; }
+    .page-head p { font-size: 12px; color: var(--text-2); margin-top: 2px; }
+    .topbar-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+    .content { padding: 22px 26px 40px; max-width: 1440px; width: 100%; margin: 0 auto; }
+
+    /* KPI Grid */
+    .kpi-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+      gap: 14px;
+      margin-bottom: 20px;
+    }
+    .kpi-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 18px;
+      padding: 17px 18px;
+      box-shadow: var(--shadow);
+      position: relative;
+      overflow: hidden;
+    }
+    .kpi-card.accent { border-color: var(--border-bright); }
+    .kpi-top { display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px; }
+    .kpi-lbl { font-size: 11.5px; font-weight: 700; color: var(--text-2); text-transform: uppercase; letter-spacing: 0.6px; }
+    .kpi-ico {
+      width: 34px; height: 34px; border-radius: 10px;
+      display: grid; place-items: center;
+      background: var(--primary-soft); color: var(--primary); font-size: 16px;
+    }
+    .kpi-val { font-size: 26px; font-weight: 800; letter-spacing: -0.5px; margin-bottom: 6px; }
+    .kpi-sub { font-size: 12px; color: var(--text-2); display: flex; gap: 8px; flex-wrap: wrap; }
+
+    /* Cards & Panels */
+    .grid-2 { display: grid; grid-template-columns: 1.35fr 1fr; gap: 16px; margin-bottom: 20px; }
+    .panel {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 18px;
+      padding: 18px 20px;
+      box-shadow: var(--shadow);
+      margin-bottom: 18px;
+    }
+    .panel-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      margin-bottom: 14px;
+      flex-wrap: wrap;
+    }
+    .panel-title { font-size: 15px; font-weight: 700; }
+    .panel-sub { font-size: 12px; color: var(--text-2); margin-top: 2px; }
+
+    /* Revenue Bar Chart */
+    .chart-wrap {
+      display: flex;
+      align-items: flex-end;
+      gap: 8px;
+      height: 175px;
+      padding-top: 18px;
+      border-bottom: 1px solid var(--border);
+    }
+    .bar-col {
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      height: 100%;
+      justify-content: flex-end;
+      gap: 6px;
+    }
+    .bar-fill {
+      width: 100%;
+      max-width: 34px;
+      min-height: 4px;
+      border-radius: 8px 8px 3px 3px;
+      background: var(--grad);
+      transition: height .3s ease;
+      position: relative;
+    }
+    .bar-val { font-size: 9.5px; color: var(--text-2); font-weight: 600; }
+    .bar-lbl { font-size: 10px; color: var(--text-3); padding-bottom: 4px; }
+
+    /* Plan Breakdown */
+    .plan-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 11px 0;
+      border-bottom: 1px solid var(--border);
+    }
+    .plan-row:last-child { border-bottom: none; }
+    .progress-track {
+      height: 7px;
+      border-radius: 999px;
+      background: var(--surface-2);
+      overflow: hidden;
+      margin-top: 6px;
+    }
+    .progress-fill { height: 100%; border-radius: 999px; background: var(--grad); }
+
+    /* Filter Bar */
+    .filters {
+      display: flex;
+      gap: 10px;
+      flex-wrap: wrap;
+      margin-bottom: 14px;
+      align-items: center;
+    }
+    .filters .input { max-width: 290px; }
+    .filters select { width: auto; min-width: 145px; }
+
+    /* Tables */
+    .table-wrap { overflow-x: auto; }
+    table { width: 100%; border-collapse: collapse; font-size: 13px; }
+    th {
+      text-align: left;
+      font-size: 10.5px;
+      font-weight: 700;
+      letter-spacing: 0.7px;
+      text-transform: uppercase;
+      color: var(--text-3);
+      padding: 10px 12px;
+      border-bottom: 1px solid var(--border);
+      white-space: nowrap;
+    }
+    td {
+      padding: 12px;
+      border-bottom: 1px solid var(--border);
+      vertical-align: middle;
+    }
+    tr:hover td { background: var(--surface-2); }
+
+    /* Badges & Pills */
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 3.5px 9px;
+      border-radius: 999px;
+      font-size: 10.5px;
+      font-weight: 700;
+      letter-spacing: 0.3px;
+      white-space: nowrap;
+    }
+    .pill-success { background: var(--success-soft); color: var(--success); }
+    .pill-primary { background: var(--primary-soft); color: var(--primary); }
+    .pill-cyan { background: var(--cyan-soft); color: var(--secondary); }
+    .pill-warning { background: var(--warning-soft); color: var(--warning); }
+    .pill-danger { background: var(--danger-soft); color: var(--danger); }
+    .pill-muted { background: var(--surface-2); color: var(--text-2); border: 1px solid var(--border); }
+
+    .dot-pulse {
+      width: 7px; height: 7px; border-radius: 50%; background: var(--success);
+      animation: pulse 1.6s infinite;
+    }
+    @keyframes pulse {
+      0%, 100% { opacity: 1; transform: scale(1); }
+      50% { opacity: 0.4; transform: scale(1.35); }
+    }
+
+    /* User Cell */
+    .user-cell { display: flex; align-items: center; gap: 10px; min-width: 210px; }
+    .u-avatar {
+      width: 38px; height: 38px; border-radius: 11px; flex-shrink: 0;
+      background: var(--grad); color: #fff; font-weight: 800; font-size: 14px;
+      display: grid; place-items: center; overflow: hidden; border: 1px solid var(--border);
+    }
+    .u-avatar img { width: 100%; height: 100%; object-fit: contain; background: #fff; }
+    .u-name { font-weight: 700; color: var(--text); font-size: 13.5px; }
+    .u-sub { font-size: 11.5px; color: var(--text-2); margin-top: 2px; }
+
+    /* Active/Inactive Switch */
+    .switch {
+      position: relative;
+      display: inline-block;
+      width: 42px;
+      height: 24px;
+      cursor: pointer;
+    }
+    .switch input { opacity: 0; width: 0; height: 0; }
+    .slider {
+      position: absolute; inset: 0;
+      background: var(--danger-soft);
+      border: 1px solid rgba(244,63,94,0.45);
+      border-radius: 999px;
+      transition: .2s;
+    }
+    .slider:before {
+      content: "";
+      position: absolute;
+      width: 18px; height: 18px;
+      left: 2px; bottom: 2px;
+      background: var(--danger);
+      border-radius: 50%;
+      transition: .2s;
+    }
+    .switch input:checked + .slider {
+      background: var(--success-soft);
+      border-color: rgba(16,185,129,0.5);
+    }
+    .switch input:checked + .slider:before {
+      transform: translateX(18px);
+      background: var(--success);
+    }
+
+    /* Media Grid */
+    .media-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(230px, 1fr));
+      gap: 14px;
+    }
+    .media-card {
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      overflow: hidden;
+      cursor: pointer;
+      transition: transform .15s ease, border-color .15s ease;
+    }
+    .media-card:hover { transform: translateY(-2px); border-color: var(--primary); }
+    .media-thumb {
+      position: relative;
+      height: 210px;
+      background: #0B0E20;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      overflow: hidden;
+    }
+    .media-thumb img { width: 100%; height: 100%; object-fit: cover; }
+    .media-overlay-top {
+      position: absolute; top: 9px; left: 9px; right: 9px;
+      display: flex; justify-content: space-between; align-items: center;
+    }
+    .media-play {
+      position: absolute;
+      width: 44px; height: 44px; border-radius: 50%;
+      background: rgba(15, 23, 42, 0.78);
+      border: 1.5px solid rgba(255,255,255,0.4);
+      color: #fff; display: grid; place-items: center; font-size: 16px;
+    }
+    .media-body { padding: 12px; display: flex; flex-direction: column; gap: 5px; }
+
+    /* Drawer & Lightbox Modal */
+    .backdrop {
+      position: fixed; inset: 0; background: rgba(2, 6, 23, 0.72);
+      backdrop-filter: blur(4px);
+      display: none; z-index: 60;
+    }
+    .backdrop.open { display: flex; }
+    .drawer {
+      margin-left: auto;
+      width: 100%;
+      max-width: 580px;
+      height: 100vh;
+      background: var(--surface);
+      border-left: 1px solid var(--border-bright);
+      padding: 22px;
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+    }
+    .modal-box {
+      margin: auto;
+      width: 100%;
+      max-width: 560px;
+      background: var(--surface);
+      border: 1.5px solid var(--border-bright);
+      border-radius: 20px;
+      padding: 20px;
+      max-height: 92vh;
+      overflow-y: auto;
+    }
+    .detail-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 10px;
+    }
+    .detail-box {
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 11px 12px;
+    }
+    .detail-box .k { font-size: 10.5px; color: var(--text-3); font-weight: 700; text-transform: uppercase; letter-spacing: 0.5px; }
+    .detail-box .v { font-size: 13px; font-weight: 700; margin-top: 4px; word-break: break-word; }
+
+    /* Toast */
+    #toast {
+      position: fixed; bottom: 22px; right: 22px; z-index: 99;
+      padding: 12px 18px; border-radius: 13px;
+      background: var(--surface); border: 1.5px solid var(--border-bright);
+      color: var(--text); font-size: 13px; font-weight: 600;
+      box-shadow: var(--shadow); display: none; max-width: 380px;
+    }
+
+    .tab-pane { display: none; }
+    .tab-pane.active { display: block; }
+    .empty { text-align: center; padding: 34px 16px; color: var(--text-2); font-size: 13.5px; }
+
+    @media (max-width: 980px) {
+      .sidebar { display: none; }
+      .grid-2 { grid-template-columns: 1fr; }
+      .topbar { padding: 14px 16px; }
+      .content { padding: 16px; }
+    }
+  </style>
+</head>
+<body>
+  <!-- LOGIN SCREEN -->
+  <div id="login-view">
+    <div class="login-card">
+      <div class="brand-mark">
+        <div class="brand-orb">A</div>
+        <div>
+          <div class="brand-title">AdCraft AI Studio</div>
+          <div class="brand-sub">Super Admin Console</div>
+        </div>
+      </div>
+      <p style="font-size:13px;color:var(--text-2);margin-bottom:20px;line-height:1.55;">
+        Sign in to manage users, active/inactive accounts, plans &amp; revenue, AI Auto-Pilot schedules, generated videos/images, and workflow logs.
+      </p>
+      <form id="login-form">
+        <div class="field">
+          <label>Admin Username</label>
+          <input id="adm-user" class="input" type="text" placeholder="admin" value="admin" required />
+        </div>
+        <div class="field">
+          <label>Admin Password</label>
+          <input id="adm-pass" class="input" type="password" placeholder="Enter password" required />
+        </div>
+        <div id="login-err" style="display:none;margin-bottom:12px;padding:10px;border-radius:10px;background:var(--danger-soft);color:var(--danger);font-size:12.5px;font-weight:600;"></div>
+        <button id="login-btn" class="btn btn-primary" style="width:100%;padding:12px;" type="submit">
+          Sign In to Command Center →
+        </button>
+      </form>
+    </div>
+  </div>
+
+  <!-- MAIN ADMIN SHELL -->
+  <div id="app-view">
+    <div class="shell">
+      <aside class="sidebar">
+        <div class="brand-mark">
+          <div class="brand-orb">A</div>
+          <div>
+            <div class="brand-title">AdCraft AI</div>
+            <div class="brand-sub">Super Admin</div>
+          </div>
+        </div>
+
+        <div class="nav-group-lbl">Command Center</div>
+        <button class="nav-btn active" data-tab="overview">📊 Overview &amp; Revenue</button>
+        <button class="nav-btn" data-tab="users">👥 Users &amp; Plans <span class="nav-badge" id="nav-users-cnt">0</span></button>
+        <button class="nav-btn" data-tab="queues">🤖 Auto-Pilot &amp; Media <span class="nav-badge" id="nav-ap-cnt">0</span></button>
+        <button class="nav-btn" data-tab="revenue">💰 Revenue Ledger</button>
+        <button class="nav-btn" data-tab="notifications">🔔 Notification Logs</button>
+
+        <div class="sidebar-foot">
+          <button class="btn btn-secondary" id="theme-toggle-btn" style="width:100%;">☀️ Switch to Light Mode</button>
+          <button class="btn btn-danger" id="logout-btn" style="width:100%;">Sign Out</button>
+        </div>
+      </aside>
+
+      <div class="main">
+        <header class="topbar">
+          <div class="page-head">
+            <h1 id="page-title">Executive Overview &amp; Revenue</h1>
+            <p id="page-sub">Live metrics across users, subscriptions, trials, Auto-Pilot &amp; generated ads</p>
+          </div>
+          <div class="topbar-actions">
+            <select id="mobile-nav" class="input" style="display:none;width:auto;">
+              <option value="overview">Overview &amp; Revenue</option>
+              <option value="users">Users &amp; Plans</option>
+              <option value="queues">Auto-Pilot &amp; Media</option>
+              <option value="revenue">Revenue Ledger</option>
+              <option value="notifications">Notification Logs</option>
+            </select>
+            <button class="btn btn-secondary" id="refresh-btn">↻ Refresh Live Data</button>
+          </div>
+        </header>
+
+        <main class="content">
+          <!-- TAB 1: OVERVIEW -->
+          <section id="tab-overview" class="tab-pane active">
+            <div class="kpi-grid" id="kpi-grid"></div>
+
+            <div class="grid-2">
+              <div class="panel">
+                <div class="panel-head">
+                  <div>
+                    <div class="panel-title">14-Day Revenue Trend (IST)</div>
+                    <div class="panel-sub">Daily subscription payments in ₹ INR</div>
+                  </div>
+                  <span class="pill pill-success" id="ov-monthly-pill">30d: ₹0</span>
+                </div>
+                <div class="chart-wrap" id="rev-chart"></div>
+              </div>
+
+              <div class="panel">
+                <div class="panel-head">
+                  <div>
+                    <div class="panel-title">Plans &amp; Trial Breakdown</div>
+                    <div class="panel-sub">Active trial vs Lite, Growth &amp; Scale buyers</div>
+                  </div>
+                </div>
+                <div id="plan-breakdown-list"></div>
+              </div>
+            </div>
+
+            <div class="panel">
+              <div class="panel-head">
+                <div>
+                  <div class="panel-title">Recent Subscription Payments</div>
+                  <div class="panel-sub">Latest paid plan activations across all businesses</div>
+                </div>
+                <button class="btn btn-secondary btn-sm" onclick="switchTab('revenue')">View Full Ledger →</button>
+              </div>
+              <div class="table-wrap">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>Invoice</th>
+                      <th>User / Business</th>
+                      <th>Plan</th>
+                      <th>Amount</th>
+                      <th>Date (IST)</th>
+                      <th>Status</th>
+                    </tr>
+                  </thead>
+                  <tbody id="ov-payments-body"></tbody>
+                </table>
+              </div>
+            </div>
+          </section>
+
+          <!-- TAB 2: USERS -->
+          <section id="tab-users" class="tab-pane">
+            <div class="panel">
+              <div class="panel-head">
+                <div>
+                  <div class="panel-title">All Studio Users</div>
+                  <div class="panel-sub">Manage accounts, view plan due dates &amp; Auto-Pilot config. Deactivating a user auto-logs them out immediately.</div>
+                </div>
+                <span class="pill pill-primary" id="users-count-pill">0 Users</span>
+              </div>
+
+              <div class="filters">
+                <input id="u-search" class="input" placeholder="Search mobile, business, industry, @ig..." />
+                <select id="u-plan">
+                  <option value="all">All Plans</option>
+                  <option value="paid">All Paid Plans</option>
+                  <option value="trial">7-Day Trial</option>
+                  <option value="lite">Lite (₹899)</option>
+                  <option value="growth">Growth (₹2,100)</option>
+                  <option value="scale">Scale (₹6,700)</option>
+                </select>
+                <select id="u-status">
+                  <option value="all">Active &amp; Inactive</option>
+                  <option value="active">Active Only</option>
+                  <option value="inactive">Inactive Only</option>
+                </select>
+                <select id="u-ap">
+                  <option value="all">All Auto-Pilot</option>
+                  <option value="on">Auto-Pilot ON</option>
+                  <option value="off">Auto-Pilot OFF</option>
+                </select>
+              </div>
+
+              <div class="table-wrap">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>User &amp; Business</th>
+                      <th>Plan &amp; Due Date</th>
+                      <th>Quota &amp; Saved Ads</th>
+                      <th>Auto-Pilot Mode Details</th>
+                      <th>Revenue</th>
+                      <th>Active</th>
+                      <th>Manage</th>
+                    </tr>
+                  </thead>
+                  <tbody id="users-tbody"></tbody>
+                </table>
+              </div>
+            </div>
+          </section>
+
+          <!-- TAB 3: AUTO-PILOT & MEDIA QUEUE -->
+          <section id="tab-queues" class="tab-pane">
+            <div class="panel">
+              <div class="panel-head">
+                <div>
+                  <div class="panel-title">Live Armed Auto-Pilot Queue (Just-In-Time Scheduler)</div>
+                  <div class="panel-sub">Users with Auto-Pilot ON — backend creates &amp; posts videos/images right at their scheduled IST date &amp; time.</div>
+                </div>
+                <button class="btn btn-primary btn-sm" id="run-tick-btn">⚡ Run Due Scheduler Check</button>
+              </div>
+              <div class="table-wrap">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>Client &amp; Plan</th>
+                      <th>Video Schedule (12h)</th>
+                      <th>Images Schedule (12h)</th>
+                      <th>Quota Left</th>
+                      <th>Instagram</th>
+                      <th>Last Run</th>
+                    </tr>
+                  </thead>
+                  <tbody id="armed-queue-body"></tbody>
+                </table>
+              </div>
+            </div>
+
+            <div class="panel">
+              <div class="panel-head">
+                <div>
+                  <div class="panel-title">Generated Videos, Posters &amp; Banners</div>
+                  <div class="panel-sub">Click any card to watch video or view full-resolution creative</div>
+                </div>
+                <div class="filters" style="margin-bottom:0;">
+                  <select id="q-media-type">
+                    <option value="all">All Media</option>
+                    <option value="video">Videos Only</option>
+                    <option value="poster">Posters Only</option>
+                    <option value="banner">Banners Only</option>
+                  </select>
+                  <select id="q-status">
+                    <option value="all">All Statuses</option>
+                    <option value="posted">IG Posted</option>
+                    <option value="generated_only">Ready for Post</option>
+                    <option value="generating">Generating</option>
+                    <option value="failed">Failed</option>
+                  </select>
+                </div>
+              </div>
+              <div class="media-grid" id="media-grid"></div>
+            </div>
+          </section>
+
+          <!-- TAB 4: REVENUE LEDGER -->
+          <section id="tab-revenue" class="tab-pane">
+            <div class="panel">
+              <div class="panel-head">
+                <div>
+                  <div class="panel-title">Subscription Revenue &amp; Invoices Ledger</div>
+                  <div class="panel-sub" id="rev-summary-sub">All paid plan transactions</div>
+                </div>
+                <div class="filters" style="margin-bottom:0;">
+                  <select id="rev-plan-filter">
+                    <option value="all">All Paid Plans</option>
+                    <option value="lite">Lite (₹899)</option>
+                    <option value="growth">Growth (₹2,100)</option>
+                    <option value="scale">Scale (₹6,700)</option>
+                  </select>
+                  <button class="btn btn-secondary btn-sm" id="export-csv-btn">⬇ Export CSV</button>
+                </div>
+              </div>
+              <div class="table-wrap">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>Invoice</th>
+                      <th>Mobile</th>
+                      <th>Business</th>
+                      <th>Plan</th>
+                      <th>Duration</th>
+                      <th>Amount</th>
+                      <th>Date (IST)</th>
+                      <th>Status</th>
+                    </tr>
+                  </thead>
+                  <tbody id="rev-tbody"></tbody>
+                </table>
+              </div>
+            </div>
+          </section>
+
+          <!-- TAB 5: NOTIFICATION LOGS -->
+          <section id="tab-notifications" class="tab-pane">
+            <div class="panel">
+              <div class="panel-head">
+                <div>
+                  <div class="panel-title">System Workflow Notification Logs</div>
+                  <div class="panel-sub">Login/OTP, Onboarding, Plan Subscribed/Expiring, AI Renders, Instagram Posts &amp; Auto-Pilot alerts</div>
+                </div>
+                <select id="notif-cat-filter">
+                  <option value="all">All Categories</option>
+                  <option value="autopilot_posted">Auto-Pilot Posted</option>
+                  <option value="autopilot_scheduled">Auto-Pilot Scheduled</option>
+                  <option value="autopilot_failed">Auto-Pilot Failed</option>
+                  <option value="instagram_published">Instagram Published</option>
+                  <option value="instagram_connected">Instagram Connected</option>
+                  <option value="video_ready">Video Ready</option>
+                  <option value="poster_ready">Poster/Banner Ready</option>
+                  <option value="plan_activated">Plan Subscribed</option>
+                  <option value="plan_expiring">Plan Expiring</option>
+                  <option value="account_login">Account Login / Status</option>
+                  <option value="otp_login">WhatsApp OTP</option>
+                  <option value="daily_ideas">Daily AI Ideas</option>
+                </select>
+              </div>
+              <div class="table-wrap">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>Time (IST)</th>
+                      <th>User / Business</th>
+                      <th>Category</th>
+                      <th>Channel</th>
+                      <th>Message</th>
+                      <th>Status</th>
+                    </tr>
+                  </thead>
+                  <tbody id="notifs-tbody"></tbody>
+                </table>
+              </div>
+            </div>
+          </section>
+        </main>
+      </div>
+    </div>
+  </div>
+
+  <!-- USER DETAIL DRAWER -->
+  <div id="user-drawer-backdrop" class="backdrop">
+    <div class="drawer">
+      <div style="display:flex;justify-content:space-between;align-items:center;">
+        <div>
+          <h2 id="dr-title" style="font-size:18px;font-weight:800;">User Details</h2>
+          <p id="dr-sub" style="font-size:12px;color:var(--text-2);margin-top:2px;"></p>
+        </div>
+        <button class="btn btn-secondary btn-sm" onclick="closeDrawer()">✕ Close</button>
+      </div>
+      <div id="dr-body" style="display:flex;flex-direction:column;gap:14px;"></div>
+    </div>
+  </div>
+
+  <!-- MEDIA PREVIEW LIGHTBOX -->
+  <div id="media-modal-backdrop" class="backdrop">
+    <div class="modal-box">
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;">
+        <div>
+          <h3 id="mm-title" style="font-size:16px;font-weight:800;">Preview</h3>
+          <p id="mm-sub" style="font-size:12px;color:var(--text-2);margin-top:2px;"></p>
+        </div>
+        <button class="btn btn-secondary btn-sm" onclick="closeMediaModal()">✕ Close</button>
+      </div>
+      <div id="mm-stage" style="background:#05060F;border-radius:14px;overflow:hidden;display:flex;justify-content:center;align-items:center;min-height:240px;"></div>
+      <div id="mm-meta" style="margin-top:12px;font-size:12.5px;color:var(--text-2);display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;"></div>
+    </div>
+  </div>
+
+  <div id="toast"></div>
+
+  <script>
+    const TOKEN_KEY = 'adcraft_superadmin_token';
+    const THEME_KEY = 'adcraft_superadmin_theme';
+    let currentTab = 'overview';
+    let lastRevenueRows = [];
+
+    const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+
+    function toast(msg, isErr = false) {
+      const el = document.getElementById('toast');
+      el.textContent = msg;
+      el.style.borderColor = isErr ? 'var(--danger)' : 'var(--border-bright)';
+      el.style.display = 'block';
+      clearTimeout(window._toastT);
+      window._toastT = setTimeout(() => { el.style.display = 'none'; }, 3500);
+    }
+
+    function applyTheme(t) {
+      document.documentElement.setAttribute('data-theme', t);
+      localStorage.setItem(THEME_KEY, t);
+      const btn = document.getElementById('theme-toggle-btn');
+      if (btn) btn.textContent = t === 'dark' ? '☀️ Switch to Light Mode' : '🌙 Switch to Dark Mode';
+    }
+    applyTheme(localStorage.getItem(THEME_KEY) || 'dark');
+    document.getElementById('theme-toggle-btn').onclick = () => {
+      const cur = document.documentElement.getAttribute('data-theme') || 'dark';
+      applyTheme(cur === 'dark' ? 'light' : 'dark');
+    };
+
+    function getToken() { return localStorage.getItem(TOKEN_KEY) || ''; }
+    function setToken(t) { t ? localStorage.setItem(TOKEN_KEY, t) : localStorage.removeItem(TOKEN_KEY); }
+
+    async function api(path, opts = {}) {
+      const headers = Object.assign({ 'Content-Type': 'application/json' }, opts.headers || {});
+      const tok = getToken();
+      if (tok) headers['Authorization'] = 'Bearer ' + tok;
+      const res = await fetch(path, Object.assign({}, opts, { headers }));
+      if (res.status === 401 && path !== '/api/admin/login') {
+        setToken('');
+        showLogin('Session expired. Please sign in again.');
+        throw new Error('Unauthorized');
+      }
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.detail || `Request failed (${res.status})`);
+      return data;
+    }
+
+    function showLogin(errMsg = '') {
+      document.getElementById('login-view').style.display = 'flex';
+      document.getElementById('app-view').style.display = 'none';
+      const errEl = document.getElementById('login-err');
+      if (errMsg) { errEl.textContent = errMsg; errEl.style.display = 'block'; }
+      else { errEl.style.display = 'none'; }
+    }
+
+    function showApp() {
+      document.getElementById('login-view').style.display = 'none';
+      document.getElementById('app-view').style.display = 'block';
+      if (window.innerWidth <= 980) document.getElementById('mobile-nav').style.display = 'inline-block';
+      loadCurrentTab();
+    }
+
+    document.getElementById('login-form').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const btn = document.getElementById('login-btn');
+      const errEl = document.getElementById('login-err');
+      errEl.style.display = 'none';
+      btn.disabled = true;
+      btn.textContent = 'Signing in...';
+      try {
+        const res = await api('/api/admin/login', {
+          method: 'POST',
+          body: JSON.stringify({
+            username: document.getElementById('adm-user').value.trim(),
+            password: document.getElementById('adm-pass').value,
+          }),
+        });
+        setToken(res.access_token);
+        showApp();
+        toast('Welcome back, Super Admin!');
+      } catch (err) {
+        errEl.textContent = err.message;
+        errEl.style.display = 'block';
+      } finally {
+        btn.disabled = false;
+        btn.textContent = 'Sign In to Command Center →';
+      }
+    });
+
+    document.getElementById('logout-btn').onclick = () => { setToken(''); showLogin(); };
+    document.getElementById('refresh-btn').onclick = () => { loadCurrentTab(); toast('Dashboard refreshed'); };
+
+    const TAB_META = {
+      overview: ['Executive Overview & Revenue', 'Live revenue, paid subscriptions, 7-day trials, Auto-Pilot & ad creation stats'],
+      users: ['Users & Subscription Management', 'Search users, inspect business/Auto-Pilot details, assign plans & activate/deactivate accounts'],
+      queues: ['Auto-Pilot Scheduler & Media Queue', 'Live armed IST schedules and generated Videos, Posters & Banners'],
+      revenue: ['Revenue & Subscription Ledger', 'Complete invoice history across Lite (₹899), Growth (₹2,100) & Scale (₹6,700)'],
+      notifications: ['System Workflow Notification Logs', 'Real-time audit log of WhatsApp OTP, FCM push, Instagram posts & Auto-Pilot events'],
+    };
+
+    function switchTab(tab) {
+      currentTab = tab;
+      document.querySelectorAll('.nav-btn').forEach(b => b.classList.toggle('active', b.dataset.tab === tab));
+      document.querySelectorAll('.tab-pane').forEach(p => p.classList.toggle('active', p.id === 'tab-' + tab));
+      document.getElementById('mobile-nav').value = tab;
+      document.getElementById('page-title').textContent = TAB_META[tab][0];
+      document.getElementById('page-sub').textContent = TAB_META[tab][1];
+      loadCurrentTab();
+    }
+    document.querySelectorAll('.nav-btn').forEach(b => b.onclick = () => switchTab(b.dataset.tab));
+    document.getElementById('mobile-nav').onchange = (e) => switchTab(e.target.value);
+
+    function loadCurrentTab() {
+      if (currentTab === 'overview') loadOverview();
+      else if (currentTab === 'users') loadUsers();
+      else if (currentTab === 'queues') loadQueues();
+      else if (currentTab === 'revenue') loadRevenue();
+      else if (currentTab === 'notifications') loadNotifications();
+    }
+
+    async function loadOverview() {
+      try {
+        const d = await api('/api/admin/overview');
+        const k = d.kpis;
+        document.getElementById('nav-users-cnt').textContent = k.total_users;
+        document.getElementById('nav-ap-cnt').textContent = k.autopilot_active_users;
+        document.getElementById('ov-monthly-pill').textContent = `30d: ${k.monthly_revenue_display}`;
+
+        document.getElementById('kpi-grid').innerHTML = `
+          <div class="kpi-card accent">
+            <div class="kpi-top"><span class="kpi-lbl">Total Revenue</span><div class="kpi-ico">₹</div></div>
+            <div class="kpi-val">${esc(k.total_revenue_display)}</div>
+            <div class="kpi-sub"><span>30d: <b>${esc(k.monthly_revenue_display)}</b></span><span>• ${k.total_paid_transactions} payments</span></div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-top"><span class="kpi-lbl">Total Users</span><div class="kpi-ico">👥</div></div>
+            <div class="kpi-val">${k.total_users}</div>
+            <div class="kpi-sub"><span style="color:var(--success);font-weight:700;">${k.active_users} Active</span><span>•</span><span style="color:var(--danger);font-weight:700;">${k.inactive_users} Inactive</span></div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-top"><span class="kpi-lbl">Paid Subscribers</span><div class="kpi-ico">👑</div></div>
+            <div class="kpi-val">${k.paid_subscribers}</div>
+            <div class="kpi-sub"><span style="color:var(--success);font-weight:700;">${k.paid_active_count} Active</span><span>• ${k.paid_expired_count} Expired</span></div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-top"><span class="kpi-lbl">7-Day Trial Users</span><div class="kpi-ico">⏳</div></div>
+            <div class="kpi-val">${k.trial_users}</div>
+            <div class="kpi-sub"><span style="color:var(--warning);font-weight:700;">${k.active_trial_count} Active</span><span>• ${k.expired_trial_count} Expired</span></div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-top"><span class="kpi-lbl">Auto-Pilot Live</span><div class="kpi-ico">🤖</div></div>
+            <div class="kpi-val">${k.autopilot_active_users}</div>
+            <div class="kpi-sub"><span>IG Linked: <b>${k.instagram_connected_users}</b></span><span>• ${k.autopilot_ig_posted} IG Posted</span></div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-top"><span class="kpi-lbl">Generated Ads</span><div class="kpi-ico">🎬</div></div>
+            <div class="kpi-val">${k.total_videos_used + k.total_images_used}</div>
+            <div class="kpi-sub"><span>Videos: <b>${k.total_videos_used}</b></span><span>• Images: <b>${k.total_images_used}</b></span></div>
+          </div>
+        `;
+
+        // 14-day revenue bar chart
+        const maxAmt = Math.max(1, ...d.daily_revenue.map(x => x.amount));
+        document.getElementById('rev-chart').innerHTML = d.daily_revenue.map(day => {
+          const pct = day.amount > 0 ? Math.max(10, Math.round((day.amount / maxAmt) * 100)) : 3;
+          return `
+            <div class="bar-col" title="${esc(day.label)}: ₹${day.amount.toLocaleString('en-IN')}">
+              <div class="bar-val">${day.amount > 0 ? '₹' + (day.amount >= 1000 ? (day.amount/1000).toFixed(1)+'k' : day.amount) : ''}</div>
+              <div class="bar-fill" style="height:${pct}%;opacity:${day.amount > 0 ? 1 : 0.22};"></div>
+              <div class="bar-lbl">${esc(day.label)}</div>
+            </div>
+          `;
+        }).join('');
+
+        // Plan breakdown
+        const totalU = Math.max(1, k.total_users);
+        document.getElementById('plan-breakdown-list').innerHTML = d.plan_breakdown.map(p => {
+          const share = Math.round((p.users_count / totalU) * 100);
+          return `
+            <div class="plan-row">
+              <div style="flex:1;">
+                <div style="display:flex;justify-content:space-between;align-items:center;">
+                  <span style="font-weight:700;font-size:13.5px;">${esc(p.name)}</span>
+                  <span style="font-weight:800;color:var(--primary);">${esc(p.revenue_display)}</span>
+                </div>
+                <div style="font-size:11.5px;color:var(--text-2);margin-top:2px;">
+                  ${p.users_count} users (${share}%)${p.plan_id === 'trial' ? ` • ${p.active_count} active / ${p.expired_count} expired` : ` • ${p.purchases_count} plan purchases`}
+                </div>
+                <div class="progress-track"><div class="progress-fill" style="width:${share}%;"></div></div>
+              </div>
+            </div>
+          `;
+        }).join('');
+
+        // Recent payments
+        const pb = document.getElementById('ov-payments-body');
+        if (!d.recent_payments.length) {
+          pb.innerHTML = '<tr><td colspan="6" class="empty">No paid subscription invoices yet.</td></tr>';
+        } else {
+          pb.innerHTML = d.recent_payments.map(p => `
+            <tr>
+              <td><b>${esc(p.invoice_code)}</b></td>
+              <td><div class="u-name">${esc(p.business_name)}</div><div class="u-sub">+91 ${esc(p.phone)}</div></td>
+              <td><span class="pill pill-primary">${esc(p.plan_name)}</span></td>
+              <td><b>${esc(p.amount_display)}</b></td>
+              <td>${esc(p.created_ist)}</td>
+              <td><span class="pill pill-success">${esc(p.status)}</span></td>
+            </tr>
+          `).join('');
+        }
+      } catch (err) {
+        toast(err.message, true);
+      }
+    }
+
+    async function loadUsers() {
+      const q = encodeURIComponent(document.getElementById('u-search').value.trim());
+      const plan = document.getElementById('u-plan').value;
+      const st = document.getElementById('u-status').value;
+      const ap = document.getElementById('u-ap').value;
+      try {
+        const d = await api(`/api/admin/users?q=${q}&plan=${plan}&account_status=${st}&autopilot=${ap}`);
+        document.getElementById('users-count-pill').textContent = `${d.total} User${d.total === 1 ? '' : 's'}`;
+        document.getElementById('nav-users-cnt').textContent = d.total;
+        const tbody = document.getElementById('users-tbody');
+        if (!d.users.length) {
+          tbody.innerHTML = '<tr><td colspan="7" class="empty">No users match your filter criteria.</td></tr>';
+          return;
+        }
+        tbody.innerHTML = d.users.map(u => {
+          const planBadge = u.is_trial
+            ? `<span class="pill ${u.is_expired ? 'pill-danger' : 'pill-warning'}">${esc(u.plan_name)}</span>`
+            : `<span class="pill ${u.is_expired ? 'pill-danger' : 'pill-primary'}">${esc(u.plan_name)}</span>`;
+
+          const apHtml = u.autopilot.enabled
+            ? `<div><span class="pill pill-success"><span class="dot-pulse"></span>AUTO-PILOT ON</span></div>
+               <div class="u-sub">🎬 ${u.autopilot.auto_video_enabled ? (u.autopilot.video_schedule_mode === 'custom' ? esc(u.autopilot.video_preferred_date + ' ' + u.autopilot.video_preferred_time) : 'Smart') + (u.autopilot.video_auto_instagram_post ? ' • IG' : '') : 'Off'}</div>
+               <div class="u-sub">🖼️ ${(u.autopilot.auto_poster_enabled || u.autopilot.auto_banner_enabled) ? (u.autopilot.image_schedule_mode === 'custom' ? esc(u.autopilot.image_preferred_date + ' ' + u.autopilot.image_preferred_time) : 'Smart') + (u.autopilot.image_auto_instagram_post ? ' • IG' : '') : 'Off'}</div>`
+            : `<span class="pill pill-muted">OFF</span>${u.instagram_connected ? `<div class="u-sub">@${esc(u.instagram_username)}</div>` : ''}`;
+
+          const avatar = u.logo_url
+            ? `<div class="u-avatar"><img src="${esc(u.logo_url)}" alt="logo" /></div>`
+            : `<div class="u-avatar">${esc((u.business_name || 'U')[0].toUpperCase())}</div>`;
+
+          return `
+            <tr>
+              <td>
+                <div class="user-cell">
+                  ${avatar}
+                  <div>
+                    <div class="u-name">${esc(u.business_name)}</div>
+                    <div class="u-sub">+91 ${esc(u.phone)} • ${esc(u.industry_category)}</div>
+                    <div class="u-sub">Joined ${esc(u.joined_dmy)}</div>
+                  </div>
+                </div>
+              </td>
+              <td>
+                ${planBadge}
+                <div class="u-sub" style="margin-top:5px;">Due: <b>${esc(u.due_date_dmy)}</b></div>
+                <div class="u-sub">${u.is_expired ? '<span style="color:var(--danger);font-weight:700;">Expired</span>' : `${u.days_remaining}d remaining`}</div>
+              </td>
+              <td>
+                <div class="u-name">🎬 ${u.videos_used}/${u.videos_limit} • 🖼️ ${u.images_used}/${u.images_limit}</div>
+                <div class="u-sub">Saved AP: ${u.autopilot_videos_saved}V / ${u.autopilot_images_saved}I (${u.autopilot_ig_posted} IG)</div>
+              </td>
+              <td>${apHtml}</td>
+              <td><b>${esc(u.total_revenue_display)}</b><div class="u-sub">${u.payments_count} invoice${u.payments_count === 1 ? '' : 's'}</div></td>
+              <td>
+                <label class="switch" title="${u.is_active ? 'Active — click to deactivate & auto-logout' : 'Inactive — click to reactivate'}">
+                  <input type="checkbox" ${u.is_active ? 'checked' : ''} onchange="toggleUserActive(${u.id}, '${esc(u.phone)}', this.checked, this)" />
+                  <span class="slider"></span>
+                </label>
+                <div class="u-sub" style="color:${u.is_active ? 'var(--success)' : 'var(--danger)'};font-weight:700;margin-top:3px;">
+                  ${u.is_active ? 'ACTIVE' : 'INACTIVE'}
+                </div>
+              </td>
+              <td>
+                <button class="btn btn-secondary btn-sm" onclick="openUserDrawer(${u.id})">Inspect →</button>
+              </td>
+            </tr>
+          `;
+        }).join('');
+      } catch (err) {
+        toast(err.message, true);
+      }
+    }
+
+    ['u-search', 'u-plan', 'u-status', 'u-ap'].forEach(id => {
+      document.getElementById(id).addEventListener(id === 'u-search' ? 'input' : 'change', () => {
+        clearTimeout(window._uDeb);
+        window._uDeb = setTimeout(loadUsers, id === 'u-search' ? 220 : 0);
+      });
+    });
+
+    async function toggleUserActive(userId, phone, nextActive, checkboxEl) {
+      if (!nextActive) {
+        const ok = confirm(`Deactivate +91 ${phone}?\n\nThis user will be automatically logged out of the mobile app and paused from Auto-Pilot.`);
+        if (!ok) { checkboxEl.checked = true; return; }
+      }
+      try {
+        const res = await api(`/api/admin/users/${userId}/status`, {
+          method: 'PATCH',
+          body: JSON.stringify({ is_active: nextActive }),
+        });
+        toast(res.message);
+        loadUsers();
+      } catch (err) {
+        checkboxEl.checked = !nextActive;
+        toast(err.message, true);
+      }
+    }
+
+    async function openUserDrawer(userId) {
+      const bd = document.getElementById('user-drawer-backdrop');
+      const body = document.getElementById('dr-body');
+      bd.classList.add('open');
+      body.innerHTML = '<div class="empty">Loading full user profile...</div>';
+      try {
+        const d = await api(`/api/admin/users/${userId}`);
+        const u = d.user;
+        document.getElementById('dr-title').textContent = `${u.business_name} (+91 ${u.phone})`;
+        document.getElementById('dr-sub').textContent = `${u.industry_category} • ${u.default_language} • ${u.is_active ? 'ACTIVE' : 'INACTIVE (Auto-Logged Out)'}`;
+
+        const mediaCards = d.creations.length
+          ? `<div class="media-grid" style="grid-template-columns:1fr 1fr;">${d.creations.map(renderMediaCard).join('')}</div>`
+          : '<div class="detail-box"><div class="u-sub">No Auto-Pilot videos or images generated for this user yet.</div></div>';
+
+        const payRows = d.payments.length
+          ? d.payments.map(p => `<div class="detail-box" style="display:flex;justify-content:space-between;align-items:center;"><div><b>${esc(p.plan_name)}</b><div class="u-sub">${esc(p.invoice_code)} • ${esc(p.created_ist)}</div></div><b>${esc(p.amount_display)}</b></div>`).join('')
+          : '<div class="detail-box"><div class="u-sub">No paid invoices yet.</div></div>';
+
+        body.innerHTML = `
+          <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;">
+            <button class="btn ${u.is_active ? 'btn-danger' : 'btn-success'} btn-sm" onclick="drawerToggleStatus(${u.id}, '${esc(u.phone)}', ${!u.is_active})">
+              ${u.is_active ? '🔒 Deactivate & Auto-Logout User' : '✅ Reactivate User Account'}
+            </button>
+            <select id="dr-plan-select" style="width:auto;padding:6px 10px;font-size:12px;">
+              <option value="trial" ${u.plan_id==='trial'?'selected':''}>7-Day Trial (₹0)</option>
+              <option value="lite" ${u.plan_id==='lite'?'selected':''}>Lite (₹899 / 28d)</option>
+              <option value="growth" ${u.plan_id==='growth'?'selected':''}>Growth (₹2,100 / 28d)</option>
+              <option value="scale" ${u.plan_id==='scale'?'selected':''}>Scale (₹6,700 / 28d)</option>
+            </select>
+            <button class="btn btn-primary btn-sm" onclick="assignUserPlan(${u.id})">Update Plan</button>
+          </div>
+
+          <div class="detail-grid">
+            <div class="detail-box"><div class="k">Plan &amp; Status</div><div class="v">${esc(u.plan_name)} (${esc(u.plan_status.toUpperCase())})</div></div>
+            <div class="detail-box"><div class="k">Plan Due Date</div><div class="v">${esc(u.due_date_dmy)} (${u.days_remaining}d left)</div></div>
+            <div class="detail-box"><div class="k">Videos Quota</div><div class="v">${u.videos_used} / ${u.videos_limit} used</div></div>
+            <div class="detail-box"><div class="k">Images Quota</div><div class="v">${u.images_used} / ${u.images_limit} used</div></div>
+            <div class="detail-box"><div class="k">Instagram</div><div class="v">${u.instagram_connected ? '@' + esc(u.instagram_username) : 'Not Connected'}</div></div>
+            <div class="detail-box"><div class="k">Total Revenue</div><div class="v">${esc(u.total_revenue_display)}</div></div>
+          </div>
+
+          <div class="detail-box">
+            <div class="k">AI Auto-Pilot Configuration (${u.autopilot.enabled ? 'ON' : 'OFF'})</div>
+            <div style="margin-top:8px;font-size:12.5px;display:flex;flex-direction:column;gap:5px;">
+              <div>🎬 <b>Videos:</b> ${u.autopilot.auto_video_enabled ? `${esc(u.autopilot.video_schedule_mode.toUpperCase())} • ${esc(u.autopilot.video_preferred_date)} ${esc(u.autopilot.video_preferred_time)} • IG Post: ${u.autopilot.video_auto_instagram_post ? 'ON' : 'OFF'}` : 'Disabled'}${u.autopilot.video_next_run_label ? ` → Next: <b>${esc(u.autopilot.video_next_run_label)}</b>` : ''}</div>
+              <div>🖼️ <b>Images:</b> ${(u.autopilot.auto_poster_enabled || u.autopilot.auto_banner_enabled) ? `${esc(u.autopilot.image_schedule_mode.toUpperCase())} • ${esc(u.autopilot.image_preferred_date)} ${esc(u.autopilot.image_preferred_time)} • IG Post: ${u.autopilot.image_auto_instagram_post ? 'ON' : 'OFF'}` : 'Disabled'}${u.autopilot.image_next_run_label ? ` → Next: <b>${esc(u.autopilot.image_next_run_label)}</b>` : ''}</div>
+            </div>
+          </div>
+
+          <div>
+            <div class="panel-title" style="margin-bottom:8px;">Generated Auto-Pilot Videos &amp; Images (${d.creations.length})</div>
+            ${mediaCards}
+          </div>
+
+          <div>
+            <div class="panel-title" style="margin-bottom:8px;">Payment Invoices (${d.payments.length})</div>
+            <div style="display:flex;flex-direction:column;gap:8px;">${payRows}</div>
+          </div>
+        `;
+      } catch (err) {
+        body.innerHTML = `<div class="empty">${esc(err.message)}</div>`;
+      }
+    }
+
+    function closeDrawer() { document.getElementById('user-drawer-backdrop').classList.remove('open'); }
+    document.getElementById('user-drawer-backdrop').onclick = (e) => { if (e.target.id === 'user-drawer-backdrop') closeDrawer(); };
+
+    async function drawerToggleStatus(userId, phone, nextActive) {
+      if (!nextActive && !confirm(`Deactivate +91 ${phone} and auto-logout their session?`)) return;
+      try {
+        const res = await api(`/api/admin/users/${userId}/status`, { method: 'PATCH', body: JSON.stringify({ is_active: nextActive }) });
+        toast(res.message);
+        openUserDrawer(userId);
+        if (currentTab === 'users') loadUsers();
+      } catch (err) { toast(err.message, true); }
+    }
+
+    async function assignUserPlan(userId) {
+      const plan_id = document.getElementById('dr-plan-select').value;
+      try {
+        const res = await api(`/api/admin/users/${userId}/plan`, { method: 'POST', body: JSON.stringify({ plan_id }) });
+        toast(res.message);
+        openUserDrawer(userId);
+        if (currentTab === 'users') loadUsers();
+      } catch (err) { toast(err.message, true); }
+    }
+
+    function renderMediaCard(c) {
+      const pillClass = c.status === 'posted' ? 'pill-success' : c.status === 'generated_only' ? 'pill-primary' : c.status === 'failed' ? 'pill-danger' : 'pill-warning';
+      const thumbHtml = c.thumbnail_url
+        ? `<img src="${esc(c.thumbnail_url)}" alt="${esc(c.campaign_title)}" loading="lazy" />`
+        : `<div style="color:var(--text-3);font-size:12px;">${c.status === 'generating' ? '⏳ Generating...' : 'No file'}</div>`;
+      const safeJson = esc(JSON.stringify(c));
+      return `
+        <div class="media-card" onclick='openMediaModal(${safeJson})'>
+          <div class="media-thumb">
+            ${thumbHtml}
+            <div class="media-overlay-top">
+              <span class="pill pill-muted">${esc(c.media_type.toUpperCase())} • ${esc(c.aspect_ratio)}</span>
+              <span class="pill ${pillClass}">${esc(c.status_label)}</span>
+            </div>
+            ${c.media_type === 'video' && c.media_url ? '<div class="media-play">▶</div>' : ''}
+          </div>
+          <div class="media-body">
+            <div class="u-name" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc(c.campaign_title)}</div>
+            <div class="u-sub">${esc(c.business_name)} • +91 ${esc(c.user_phone)}</div>
+            <div class="u-sub">${esc(c.created_ist)}</div>
+          </div>
+        </div>
+      `;
+    }
+
+    function openMediaModal(c) {
+      document.getElementById('mm-title').textContent = c.campaign_title;
+      document.getElementById('mm-sub').textContent = `${c.business_name} (+91 ${c.user_phone}) • ${c.created_ist}`;
+      const stage = document.getElementById('mm-stage');
+      if (c.media_type === 'video' && c.media_url) {
+        stage.innerHTML = `<video src="${esc(c.media_url)}" controls autoplay playsinline style="max-height:66vh;max-width:100%;border-radius:12px;"></video>`;
+      } else if (c.media_url || c.thumbnail_url) {
+        stage.innerHTML = `<img src="${esc(c.media_url || c.thumbnail_url)}" style="max-height:66vh;max-width:100%;object-fit:contain;border-radius:12px;" />`;
+      } else {
+        stage.innerHTML = `<div class="empty">${esc(c.error_message || 'Media not available')}</div>`;
+      }
+      document.getElementById('mm-meta').innerHTML = `
+        <span>Status: <b>${esc(c.status_label)}</b></span>
+        ${c.instagram_permalink ? `<a href="${esc(c.instagram_permalink)}" target="_blank" style="color:var(--secondary);font-weight:700;">Open on Instagram ↗</a>` : ''}
+      `;
+      document.getElementById('media-modal-backdrop').classList.add('open');
+    }
+    function closeMediaModal() {
+      document.getElementById('mm-stage').innerHTML = '';
+      document.getElementById('media-modal-backdrop').classList.remove('open');
+    }
+    document.getElementById('media-modal-backdrop').onclick = (e) => { if (e.target.id === 'media-modal-backdrop') closeMediaModal(); };
+
+    async function loadQueues() {
+      const mt = document.getElementById('q-media-type').value;
+      const st = document.getElementById('q-status').value;
+      try {
+        const d = await api(`/api/admin/queues?media_type=${mt}&status_filter=${st}`);
+        document.getElementById('nav-ap-cnt').textContent = d.armed_queue.length;
+        const aq = document.getElementById('armed-queue-body');
+        if (!d.armed_queue.length) {
+          aq.innerHTML = '<tr><td colspan="6" class="empty">No users currently have AI Auto-Pilot enabled.</td></tr>';
+        } else {
+          aq.innerHTML = d.armed_queue.map(r => `
+            <tr>
+              <td>
+                <div class="u-name">${esc(r.business_name)} ${!r.is_active ? '<span class="pill pill-danger">INACTIVE</span>' : ''}</div>
+                <div class="u-sub">+91 ${esc(r.phone)} • ${esc(r.plan_name)}</div>
+              </td>
+              <td>
+                ${r.auto_video_enabled ? `<b>${esc(r.video_next_run_label)}</b><div class="u-sub">${esc(r.video_schedule_mode.toUpperCase())} • IG Post: ${r.video_auto_instagram_post ? 'ON' : 'OFF'}</div>` : '<span class="pill pill-muted">OFF</span>'}
+              </td>
+              <td>
+                ${(r.auto_poster_enabled || r.auto_banner_enabled) ? `<b>${esc(r.image_next_run_label)}</b><div class="u-sub">${esc(r.image_schedule_mode.toUpperCase())} • IG Post: ${r.image_auto_instagram_post ? 'ON' : 'OFF'}</div>` : '<span class="pill pill-muted">OFF</span>'}
+              </td>
+              <td><b>${r.videos_remaining}V / ${r.images_remaining}I</b></td>
+              <td>${r.instagram_connected ? `<span class="pill pill-success">@${esc(r.instagram_username)}</span>` : '<span class="pill pill-warning">Not Linked</span>'}</td>
+              <td>${esc(r.last_run_label)}</td>
+            </tr>
+          `).join('');
+        }
+
+        const mg = document.getElementById('media-grid');
+        mg.innerHTML = d.creations.length
+          ? d.creations.map(renderMediaCard).join('')
+          : '<div class="empty" style="grid-column:1/-1;">No generated Auto-Pilot videos, posters or banners found yet.</div>';
+      } catch (err) { toast(err.message, true); }
+    }
+    document.getElementById('q-media-type').onchange = loadQueues;
+    document.getElementById('q-status').onchange = loadQueues;
+    document.getElementById('run-tick-btn').onclick = async () => {
+      try {
+        const res = await api('/api/admin/queues/tick', { method: 'POST' });
+        toast(res.message);
+        loadQueues();
+      } catch (err) { toast(err.message, true); }
+    };
+
+    async function loadRevenue() {
+      const plan = document.getElementById('rev-plan-filter').value;
+      try {
+        const d = await api(`/api/admin/revenue?plan=${plan}`);
+        lastRevenueRows = d.transactions;
+        document.getElementById('rev-summary-sub').textContent = `${d.count} transaction${d.count === 1 ? '' : 's'} • Total: ${d.total_revenue_display}`;
+        const tb = document.getElementById('rev-tbody');
+        if (!d.transactions.length) {
+          tb.innerHTML = '<tr><td colspan="8" class="empty">No paid transactions found for this filter.</td></tr>';
+          return;
+        }
+        tb.innerHTML = d.transactions.map(t => `
+          <tr>
+            <td><b>${esc(t.invoice_code)}</b></td>
+            <td>+91 ${esc(t.phone)}</td>
+            <td>${esc(t.business_name)}</td>
+            <td><span class="pill pill-primary">${esc(t.plan_name)}</span></td>
+            <td>${t.duration_days} days</td>
+            <td><b>${esc(t.amount_display)}</b></td>
+            <td>${esc(t.created_ist)}</td>
+            <td><span class="pill pill-success">${esc(t.status)}</span></td>
+          </tr>
+        `).join('');
+      } catch (err) { toast(err.message, true); }
+    }
+    document.getElementById('rev-plan-filter').onchange = loadRevenue;
+    document.getElementById('export-csv-btn').onclick = () => {
+      if (!lastRevenueRows.length) return toast('No rows to export', true);
+      const header = ['Invoice', 'Mobile', 'Business', 'Plan', 'Days', 'Amount_INR', 'Date_IST', 'Status'];
+      const lines = [header.join(',')].concat(lastRevenueRows.map(r =>
+        [r.invoice_code, r.phone, `"${(r.business_name||'').replace(/"/g,'""')}"`, `"${r.plan_name}"`, r.duration_days, r.amount_inr, `"${r.created_ist}"`, r.status].join(',')
+      ));
+      const blob = new Blob([lines.join('\n')], { type: 'text/csv;charset=utf-8;' });
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = 'adcraft-revenue-ledger.csv';
+      a.click();
+    };
+
+    async function loadNotifications() {
+      const cat = document.getElementById('notif-cat-filter').value;
+      try {
+        const d = await api(`/api/admin/notifications?category=${cat}&limit=100`);
+        const tb = document.getElementById('notifs-tbody');
+        if (!d.items.length) {
+          tb.innerHTML = '<tr><td colspan="6" class="empty">No notification logs recorded yet.</td></tr>';
+          return;
+        }
+        tb.innerHTML = d.items.map(n => `
+          <tr>
+            <td style="white-space:nowrap;">${esc(n.created_ist)}</td>
+            <td><div class="u-name">${esc(n.business_name)}</div><div class="u-sub">${esc(n.phone)}</div></td>
+            <td><span class="pill pill-primary">${esc(n.category)}</span></td>
+            <td><span class="pill pill-cyan">${esc((n.channel || 'fcm').toUpperCase())}</span></td>
+            <td><div class="u-name">${esc(n.title)}</div><div class="u-sub">${esc(n.body)}</div></td>
+            <td><span class="pill ${n.status === 'sent' ? 'pill-success' : n.status === 'failed' ? 'pill-danger' : 'pill-muted'}">${esc((n.status || '').toUpperCase())}</span></td>
+          </tr>
+        `).join('');
+      } catch (err) { toast(err.message, true); }
+    }
+    document.getElementById('notif-cat-filter').onchange = loadNotifications;
+
+    if (getToken()) showApp();
+    else showLogin();
+  </script>
+</body>
+</html>
