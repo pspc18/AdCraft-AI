@@ -45,10 +45,13 @@ from app.services.fcm_service import notify_user
 from app.services.gemini_service import (
     build_banner_prompt,
     build_video_prompt_and_script,
+    download_veo_video_to_temp,
     generate_banner_bytes,
     poll_omni_video_job,
+    poll_veo_video_operation,
     save_omni_video_to_temp,
     start_omni_video_job,
+    start_veo_video_job,
 )
 from app.services.instagram_service import (
     convert_to_instagram_jpeg,
@@ -683,32 +686,91 @@ def execute_autopilot_job_by_id(job_id: int) -> None:
                     custom_instructions=f"Auto-Pilot commercial Reel. {brand_extra}",
                 )
                 visual_prompt, _ = build_video_prompt_and_script(profile, vid_req)
-                inter_id, _ = start_omni_video_job(
-                    visual_prompt=visual_prompt,
-                    aspect_ratio="9:16",
-                    duration_seconds=8,
-                    resolution=settings.VEO_RESOLUTION,
-                )
-                consume_quota(db, user, "video")
-                quota_consumed_kind = "video"
-
-                deadline = time.time() + 300
                 final_mp4 = user_media_dir / f"ap_video_{job.id}_{token_hex}.mp4"
                 thumb_jpg = user_media_dir / f"ap_video_{job.id}_{token_hex}.jpg"
-                completed = False
-                while time.time() < deadline:
-                    time.sleep(8)
-                    inter = poll_omni_video_job(inter_id)
-                    st = getattr(inter, "status", "in_progress")
-                    if st == "completed":
-                        save_omni_video_to_temp(inter, str(final_mp4))
-                        completed = True
-                        break
-                    if st not in ("in_progress", "requires_action"):
-                        raise RuntimeError(f"Auto-Pilot video render failed with status: {st}")
 
-                if not completed:
-                    raise TimeoutError("Auto-Pilot video render timed out.")
+                # Smart model routing: try Omni on first attempt (if configured),
+                # automatically fall back to fast Google Veo 3.1 (~45-90s) on retry or Omni error!
+                use_omni = (
+                    settings.VEO_VIDEO_MODEL.startswith("gemini-omni")
+                    and not settings.USE_VERTEX_AI
+                    and int(getattr(job, "retry_count", 0) or 0) == 0
+                )
+
+                start_ts = time.time()
+                if use_omni:
+                    try:
+                        inter_id, model_used = start_omni_video_job(
+                            visual_prompt=visual_prompt,
+                            aspect_ratio="9:16",
+                            duration_seconds=8,
+                            resolution=settings.VEO_RESOLUTION,
+                        )
+                        consume_quota(db, user, "video")
+                        quota_consumed_kind = "video"
+
+                        job.error_message = f"Step 1/3: Rendering 9:16 video via {model_used}..."
+                        db.commit()
+
+                        deadline = time.time() + 360  # 6 min max for Omni
+                        completed = False
+                        while time.time() < deadline:
+                            time.sleep(8)
+                            inter = poll_omni_video_job(inter_id)
+                            st = getattr(inter, "status", "in_progress")
+                            elapsed = int(time.time() - start_ts)
+                            if st == "completed":
+                                job.error_message = "Step 2/3: Downloading video & extracting thumbnail..."
+                                db.commit()
+                                save_omni_video_to_temp(inter, str(final_mp4))
+                                completed = True
+                                break
+                            if st not in ("in_progress", "requires_action"):
+                                raise RuntimeError(f"{model_used} returned status: {st}")
+                            job.error_message = f"Step 1/3: Rendering via {model_used} ({elapsed}s)..."
+                            db.commit()
+
+                        if not completed:
+                            raise TimeoutError(f"{model_used} timed out after 6m — retrying on Veo Fast.")
+                    except Exception as omni_exc:
+                        logger.warning("[AutoPilot] Omni video attempt failed (%s); trying Veo Fast fallback.", omni_exc)
+                        # Fallback immediately to fast Google Veo 3.1 within same job if Omni failed/timed out!
+                        if quota_consumed_kind == "video":
+                            refund_quota(db, user.id, "video")
+                            quota_consumed_kind = None
+                        use_omni = False
+
+                if not use_omni:
+                    veo_op, model_used = start_veo_video_job(
+                        visual_prompt=visual_prompt,
+                        duration_seconds=8,
+                        generate_audio=True,
+                    )
+                    consume_quota(db, user, "video")
+                    quota_consumed_kind = "video"
+                    veo_start = time.time()
+                    job.error_message = f"Step 1/3: Rendering 9:16 video via {model_used}..."
+                    db.commit()
+
+                    deadline = time.time() + 300
+                    completed = False
+                    while time.time() < deadline:
+                        time.sleep(8)
+                        veo_op = poll_veo_video_operation(veo_op)
+                        elapsed = int(time.time() - veo_start)
+                        if getattr(veo_op, "done", False):
+                            if getattr(veo_op, "error", None):
+                                raise RuntimeError(f"{model_used} error: {veo_op.error}")
+                            job.error_message = "Step 2/3: Downloading video & extracting thumbnail..."
+                            db.commit()
+                            download_veo_video_to_temp(veo_op, str(final_mp4))
+                            completed = True
+                            break
+                        job.error_message = f"Step 1/3: Rendering via {model_used} ({elapsed}s)..."
+                        db.commit()
+
+                    if not completed:
+                        raise TimeoutError(f"{model_used} video render timed out.")
 
                 logo_path = Path(profile.logo_path) if profile and profile.logo_path else None
                 postprocess_reel_with_ffmpeg(
@@ -733,6 +795,8 @@ def execute_autopilot_job_by_id(job_id: int) -> None:
             )
 
             if cfg_row.video_auto_instagram_post and ig_user_id and ig_token:
+                job.error_message = f"Step 3/3: Publishing Reel to Instagram ({ig_handle})..."
+                db.commit()
                 media_id, permalink = publish_reel_resumable(
                     ig_user_id=ig_user_id,
                     access_token=ig_token,

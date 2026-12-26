@@ -1329,7 +1329,7 @@
       const pillClass = c.status === 'posted' ? 'pill-success' : c.status === 'generated_only' ? 'pill-primary' : c.status === 'failed' ? 'pill-danger' : c.status === 'queued' ? 'pill-cyan' : 'pill-warning';
       const thumbHtml = c.thumbnail_url
         ? `<img src="${esc(c.thumbnail_url)}" alt="${esc(c.campaign_title)}" loading="lazy" />`
-        : `<div style="color:var(--text-3);font-size:12px;">${c.status === 'generating' ? '⏳ Generating...' : c.status === 'queued' ? '🕒 Waiting in FIFO Queue...' : 'No file'}</div>`;
+        : `<div style="color:var(--text-2);font-size:11.5px;text-align:center;padding:0 12px;">${c.status === 'generating' ? esc(c.error_message || '⏳ Generating...') : c.status === 'queued' ? esc(c.error_message || '🕒 Waiting in FIFO Queue...') : esc(c.error_message || 'No file')}</div>`;
       const safeJson = esc(JSON.stringify(c));
       return `
         <div class="media-card" onclick='openMediaModal(${safeJson})'>
