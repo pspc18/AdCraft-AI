@@ -696,7 +696,8 @@ def admin_queues_and_media(
         for uid, u in users.items()
     }
 
-    # 1) Active Auto-Pilot Armed Schedule Queue (Just-In-Time next run slots)
+    # 1) Active Auto-Pilot Armed Schedule Queue (only users with non-expired plan & remaining credits)
+    now_utc = datetime.now(timezone.utc)
     active_ap_rows = (
         db.query(AutoPilotSettings)
         .filter(AutoPilotSettings.enabled.is_(True))
@@ -708,29 +709,37 @@ def admin_queues_and_media(
         if u is None:
             continue
         sub = get_or_create_subscription(db, u)
+        plan_exp = _aware_utc(sub.expires_at)
+        is_plan_expired = sub.status == "expired" or (plan_exp is not None and plan_exp <= now_utc)
+        v_rem = max(0, sub.videos_limit - sub.videos_used)
+        i_rem = max(0, sub.images_limit - sub.images_used)
         ig = ig_map.get(u.id)
         prof = profiles.get(u.id)
-        v_next = _aware_utc(ap.video_next_run_at) if ap.video_next_run_at else None
-        i_next = _aware_utc(ap.image_next_run_at) if ap.image_next_run_at else None
+        v_next = _aware_utc(ap.video_next_run_at) if (ap.video_next_run_at and not is_plan_expired and v_rem > 0) else None
+        i_next = _aware_utc(ap.image_next_run_at) if (ap.image_next_run_at and not is_plan_expired and i_rem > 0) else None
         armed_queue.append({
             "user_id": u.id,
             "phone": u.phone,
             "is_active": bool(getattr(u, "is_active", True)),
             "business_name": prof.business_name if prof else "Not Onboarded",
             "industry_category": prof.industry_category if prof else "—",
-            "plan_name": PLAN_CATALOG.get(sub.plan_id, PLAN_CATALOG["trial"])["name"],
-            "videos_remaining": max(0, sub.videos_limit - sub.videos_used),
-            "images_remaining": max(0, sub.images_limit - sub.images_used),
+            "plan_name": (
+                f"{PLAN_CATALOG.get(sub.plan_id, PLAN_CATALOG['trial'])['name']} (EXPIRED)"
+                if is_plan_expired
+                else PLAN_CATALOG.get(sub.plan_id, PLAN_CATALOG["trial"])["name"]
+            ),
+            "videos_remaining": v_rem,
+            "images_remaining": i_rem,
             "instagram_connected": bool(ig and ig.ig_user_id and ig.access_token),
             "instagram_username": ig.username if ig and ig.username else None,
-            "auto_video_enabled": bool(ap.auto_video_enabled),
+            "auto_video_enabled": bool(ap.auto_video_enabled and v_rem > 0 and not is_plan_expired),
             "video_schedule_mode": ap.video_schedule_mode,
             "video_preferred_date": ap.video_preferred_date,
             "video_preferred_time": ap.video_preferred_time,
             "video_auto_instagram_post": bool(ap.video_auto_instagram_post),
             "video_next_run_label": _fmt_ist_dt(v_next) if v_next else "—",
-            "auto_poster_enabled": bool(ap.auto_poster_enabled),
-            "auto_banner_enabled": bool(ap.auto_banner_enabled),
+            "auto_poster_enabled": bool(ap.auto_poster_enabled and i_rem > 0 and not is_plan_expired),
+            "auto_banner_enabled": bool(ap.auto_banner_enabled and i_rem > 0 and not is_plan_expired),
             "image_schedule_mode": ap.image_schedule_mode,
             "image_preferred_date": ap.image_preferred_date,
             "image_preferred_time": ap.image_preferred_time,

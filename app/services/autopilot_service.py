@@ -343,7 +343,9 @@ def sync_autopilot_next_runs(db: Session, user: User, cfg_row: AutoPilotSettings
         return
 
     sub = get_or_create_subscription(db, user)
-    if sub.status == "expired":
+    now_utc = datetime.now(timezone.utc)
+    plan_expired = sub.status == "expired" or _aware_utc(sub.expires_at) <= now_utc
+    if plan_expired:
         cfg_row.video_next_run_at = None
         cfg_row.image_next_run_at = None
         db.commit()
@@ -616,20 +618,29 @@ def execute_autopilot_job_by_id(job_id: int) -> None:
         try:
             assert_can_generate(db, user, kind, requested_duration_seconds=8)
         except Exception as quota_exc:
-            # Permanent quota/expiry block — do not retry endlessly
-            job.status = "failed"
-            job.error_message = str(getattr(quota_exc, "detail", quota_exc))
-            job.next_retry_at = None
-            job.executed_at = datetime.now(timezone.utc)
+            # Plan due date exceeded or 0 credits remaining — DO NOT keep a failed media card!
+            # Remove/cancel the uncreated task cleanly and notify the user with the exact reason.
+            err_detail = str(getattr(quota_exc, "detail", quota_exc))
+            if not (job.media_path and Path(job.media_path).exists()):
+                db.delete(job)
+            else:
+                job.status = "cancelled"
+                job.error_message = err_detail
+            if kind == "video":
+                cfg_row.video_next_run_at = None
+            else:
+                cfg_row.image_next_run_at = None
             db.commit()
-            notify_user(
+            _notify_credit_exhausted_once(
                 db,
                 user.id,
-                category="autopilot_failed",
-                title="⚠️ Auto-Pilot Paused (Plan Quota)",
-                body=job.error_message[:200],
-                data={"screen": "Subscription", "job_id": job.id},
-                channel_id="adcraft_default",
+                reason_key=f"{kind}_quota_or_due_exceeded",
+                title=(
+                    "🎬 Auto-Pilot Video Skipped — Limit / Due Date Reached"
+                    if kind == "video"
+                    else "🖼️ Auto-Pilot Image Skipped — Limit / Due Date Reached"
+                ),
+                body=err_detail[:220],
             )
             return
 
@@ -706,9 +717,6 @@ def execute_autopilot_job_by_id(job_id: int) -> None:
                             duration_seconds=8,
                             resolution=settings.VEO_RESOLUTION,
                         )
-                        consume_quota(db, user, "video")
-                        quota_consumed_kind = "video"
-
                         job.error_message = f"Step 1/3: Rendering 9:16 video via {model_used}..."
                         db.commit()
 
@@ -734,10 +742,6 @@ def execute_autopilot_job_by_id(job_id: int) -> None:
                             raise TimeoutError(f"{model_used} timed out after 6m — retrying on Veo Fast.")
                     except Exception as omni_exc:
                         logger.warning("[AutoPilot] Omni video attempt failed (%s); trying Veo Fast fallback.", omni_exc)
-                        # Fallback immediately to fast Google Veo 3.1 within same job if Omni failed/timed out!
-                        if quota_consumed_kind == "video":
-                            refund_quota(db, user.id, "video")
-                            quota_consumed_kind = None
                         use_omni = False
 
                 if not use_omni:
@@ -746,8 +750,6 @@ def execute_autopilot_job_by_id(job_id: int) -> None:
                         duration_seconds=8,
                         generate_audio=True,
                     )
-                    consume_quota(db, user, "video")
-                    quota_consumed_kind = "video"
                     veo_start = time.time()
                     job.error_message = f"Step 1/3: Rendering 9:16 video via {model_used}..."
                     db.commit()
@@ -784,8 +786,9 @@ def execute_autopilot_job_by_id(job_id: int) -> None:
                 job.media_path = str(final_mp4)
                 if _extract_video_thumbnail(final_mp4, thumb_jpg):
                     job.thumbnail_path = str(thumb_jpg)
+                # Consume video credit ONLY AFTER file is safely generated & saved on disk!
+                consume_quota(db, user, "video")
                 db.commit()
-                # Media is safely saved on disk — do not refund quota if only IG retry happens later
                 quota_consumed_kind = None
 
             push_image_url = (
@@ -867,13 +870,13 @@ def execute_autopilot_job_by_id(job_id: int) -> None:
                 )
                 prompt = build_banner_prompt(profile, banner_req)
                 img_bytes, _ = generate_banner_bytes(prompt=prompt, aspect_ratio=banner_req.aspect_ratio)
-                consume_quota(db, user, "image")
-                quota_consumed_kind = "image"
 
                 final_png = user_media_dir / f"ap_{job.media_type}_{job.id}_{token_hex}.png"
                 final_png.write_bytes(img_bytes)
                 job.media_path = str(final_png)
                 job.thumbnail_path = str(final_png)
+                # Consume image credit ONLY AFTER file is safely generated & saved on disk!
+                consume_quota(db, user, "image")
                 db.commit()
                 quota_consumed_kind = None
 
@@ -1108,7 +1111,11 @@ def enqueue_due_autopilot_jobs() -> int:
                 and _aware_utc(cfg_row.image_next_run_at) <= now
             )
 
-            if sub.status == "expired":
+            plan_expired = (
+                sub.status == "expired"
+                or _aware_utc(sub.expires_at) <= now
+            )
+            if plan_expired:
                 if v_due or i_due:
                     cfg_row.video_next_run_at = None
                     cfg_row.image_next_run_at = None
@@ -1117,9 +1124,9 @@ def enqueue_due_autopilot_jobs() -> int:
                         db,
                         user.id,
                         reason_key="plan_expired",
-                        title="⚠️ Auto-Pilot Stopped — Plan Expired",
+                        title="⚠️ Auto-Pilot Stopped — Plan Due Date Exceeded",
                         body=(
-                            f"Your scheduled AI Video/Image could not be created because your {plan_name} has expired. "
+                            f"Your scheduled AI Video/Image was skipped because your {plan_name} due date has passed. "
                             "Upgrade to Lite (₹899), Growth (₹2,100), or Scale (₹6,700) to resume Auto-Pilot!"
                         ),
                     )
