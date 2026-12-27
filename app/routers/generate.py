@@ -35,13 +35,17 @@ from app.services.fal_service import (
     poll_fal_veo_job,
     start_fal_veo_video_job,
 )
+from app.services.creative_diversity_service import (
+    get_user_creative_diversity_catalog,
+    pick_fresh_creative_dna,
+    record_creative_history,
+)
 from app.services.gemini_service import (
-    build_banner_prompt,
+    build_banner_prompt_with_dna,
     build_video_prompt_and_script,
     download_veo_video_to_temp,
     generate_ad_script,
     generate_banner_bytes,
-    get_cached_ad_script,
     poll_omni_video_job,
     poll_veo_video_operation,
     refine_ad_script,
@@ -178,6 +182,18 @@ def get_ai_capabilities(current_user: User = Depends(get_current_user)) -> Dict[
     }
 
 
+@router.get("/creative-styles")
+def list_creative_styles(
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> Dict[str, Any]:
+    """
+    Returns available distinct Video & Visual Art Styles plus the user's unique creative
+    count so mobile studios can showcase 'Auto Fresh Mix' and zero-repetition status.
+    """
+    return get_user_creative_diversity_catalog(db, current_user.id)
+
+
 @router.post("/script", response_model=AdScriptGenerateResponse)
 def create_ad_script(
     payload: AdScriptGenerateRequest,
@@ -191,15 +207,18 @@ def create_ad_script(
         "AI Scripting & Storyboard Studio unlocks with Lite (₹899 / 28 days) or higher.",
     )
     profile = _get_user_profile(current_user.id, db)
-    # Serve cached scripts immediately with 0 API calls and no cooldown penalty
-    cached = get_cached_ad_script(profile, payload)
-    if cached is not None:
-        return cached
 
     _acquire_ai_slot(current_user.id, "script", settings.AI_SCRIPT_COOLDOWN_SECONDS)
     failed = False
     try:
-        return generate_ad_script(profile, payload)
+        return generate_ad_script(
+            profile,
+            payload,
+            db=db,
+            user_id=current_user.id,
+            media_type="script",
+            record_history=True,
+        )
     except RuntimeError as exc:
         failed = True
         raise HTTPException(
@@ -273,8 +292,20 @@ def generate_banner(
     model_used = settings.FAL_BANNER_MODEL if settings.BANNER_PROVIDER == "fal" else settings.IMAGEN_MODEL
     failed = False
 
+    media_kind = "banner" if payload.aspect_ratio == "16:9" else "poster"
+    creative_style_label = "Auto Fresh"
+    creative_angle_label = ""
     try:
-        optimized_prompt = build_banner_prompt(profile, payload)
+        optimized_prompt, img_dna, _ = build_banner_prompt_with_dna(
+            profile,
+            payload,
+            db=db,
+            user_id=current_user.id,
+            media_type=media_kind,
+            record_history=True,
+        )
+        creative_style_label = img_dna.style_label
+        creative_angle_label = img_dna.angle_label
         if settings.BANNER_PROVIDER == "fal" and settings.FAL_KEY:
             image_bytes, model_used = generate_fal_banner_bytes(
                 prompt=optimized_prompt,
@@ -332,6 +363,8 @@ def generate_banner(
         headers={
             "X-Aspect-Ratio": payload.aspect_ratio,
             "X-Model-Used": model_used,
+            "X-Creative-Style": creative_style_label,
+            "X-Creative-Angle": creative_angle_label,
             "X-Is-Demo": "true" if is_demo else "false",
             "Cache-Control": "no-store",
         },
@@ -402,8 +435,76 @@ def start_video_generation(
     )
     _acquire_ai_slot(current_user.id, "video", settings.AI_VIDEO_COOLDOWN_SECONDS)
     failed = False
+    video_dna = pick_fresh_creative_dna(
+        db,
+        current_user.id,
+        "video",
+        preferred_style=getattr(payload, "ad_style", "auto"),
+        extra_avoid_titles=getattr(payload, "avoid_recent_titles", None),
+    )
+    clean_scene_prompts = [p.strip() for p in (payload.scene_prompts or []) if p and p.strip()][:4]
+
     try:
-        visual_prompt, voiceover_script = build_video_prompt_and_script(profile, payload)
+        if not clean_scene_prompts:
+            # Direct Video Studio flow: ALWAYS craft a fresh, original creative script & matched
+            # Veo scene prompts FIRST using the Creative Diversity Engine so no script or visual
+            # pattern ever repeats across generations!
+            target_dur = max(8, min(24, round(int(payload.duration_seconds or 8) / 8) * 8))
+            try:
+                script_res = generate_ad_script(
+                    profile,
+                    AdScriptGenerateRequest(
+                        campaign_title=payload.campaign_title,
+                        offer_text=payload.offer_text,
+                        language=payload.language,
+                        duration_seconds=target_dur,
+                        ad_style=video_dna.style_id,
+                        custom_instructions=payload.custom_instructions or "",
+                        avoid_recent_titles=payload.avoid_recent_titles or [],
+                    ),
+                    db=db,
+                    user_id=current_user.id,
+                    dna=video_dna,
+                    media_type="video",
+                    record_history=True,
+                )
+                voiceover_script = script_res.voiceover_script
+                visual_prompt = script_res.veo_visual_prompt
+                generated_scenes = [
+                    sc.veo_clip_prompt.strip()
+                    for sc in (script_res.scenes or [])
+                    if sc.veo_clip_prompt and sc.veo_clip_prompt.strip()
+                ]
+                if generated_scenes:
+                    clean_scene_prompts = generated_scenes[:3]
+                    visual_prompt = generated_scenes[0]
+            except Exception as script_exc:
+                logger.warning("Direct video pre-script pass fell back to local DNA prompt: %s", script_exc)
+                visual_prompt, voiceover_script = build_video_prompt_and_script(
+                    profile, payload, db=db, user_id=current_user.id, dna=video_dna
+                )
+                record_creative_history(
+                    db,
+                    current_user.id,
+                    "video",
+                    video_dna,
+                    headline=payload.campaign_title,
+                    hook_line=voiceover_script[:260],
+                    script_excerpt=voiceover_script,
+                )
+        else:
+            visual_prompt, voiceover_script = build_video_prompt_and_script(
+                profile, payload, db=db, user_id=current_user.id, dna=video_dna
+            )
+            record_creative_history(
+                db,
+                current_user.id,
+                "video",
+                video_dna,
+                headline=payload.campaign_title,
+                hook_line=voiceover_script[:260],
+                script_excerpt=voiceover_script or " ".join(clean_scene_prompts)[:600],
+            )
     except RuntimeError as exc:
         _release_ai_slot(current_user.id, "video", failed=True)
         raise HTTPException(
@@ -423,7 +524,6 @@ def start_video_generation(
     operation: Any = None
     model_used = settings.FAL_VIDEO_MODEL if provider == "fal" else settings.VEO_VIDEO_MODEL
     scene_tasks: List[SceneClipTask] = []
-    clean_scene_prompts = [p.strip() for p in (payload.scene_prompts or []) if p and p.strip()][:4]
 
     def _launch_single_clip(clip_prompt: str, clip_dur: int) -> Tuple[str, Any, str]:
         if settings.VIDEO_PROVIDER == "fal" and settings.FAL_KEY:
@@ -517,11 +617,14 @@ def start_video_generation(
         voiceover_script=voiceover_script,
         model_used=model_used,
         is_demo=is_demo,
+        creative_style_id=video_dna.style_id,
+        creative_style_label=video_dna.style_label,
+        creative_angle_label=video_dna.angle_label,
         message=(
-            f"Rendering {len(scene_tasks)} linked 8s scenes ({len(scene_tasks) * 8}s total) — will auto-stitch into 1 HD video!"
+            f"Rendering {len(scene_tasks)} linked 8s scenes ({len(scene_tasks) * 8}s) in '{video_dna.style_label}' style!"
             if len(scene_tasks) >= 2
             else (
-                f"Google AI ({model_used}) {payload.aspect_ratio} video ad generation started."
+                f"Google AI ({model_used}) '{video_dna.style_label}' {payload.aspect_ratio} video ad started."
                 if not is_demo
                 else "Rendering Demo Preview Reel."
             )

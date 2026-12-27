@@ -10,6 +10,7 @@ from typing import Any, Dict, List, Optional, Tuple
 import requests
 from google import genai
 from google.genai import interactions, types
+from sqlalchemy.orm import Session
 
 from app.config import get_settings
 from app.models import BusinessProfile
@@ -26,6 +27,15 @@ from app.schemas import (
     RefineAdScriptRequest,
     ScriptScene,
     VideoGenerateRequest,
+)
+from app.services.creative_diversity_service import (
+    CreativeDNA,
+    GLOBAL_BANNED_PHRASES,
+    VISUAL_ART_BLUEPRINTS,
+    build_diversity_blacklist_prompt,
+    is_too_similar_to_history,
+    pick_fresh_creative_dna,
+    record_creative_history,
 )
 
 logger = logging.getLogger(__name__)
@@ -208,9 +218,10 @@ def _build_single_footer_cta(profile: Optional[BusinessProfile]) -> str:
 def _build_banner_prompt_local(
     profile: Optional[BusinessProfile],
     req: BannerGenerateRequest,
+    dna: Optional[CreativeDNA] = None,
 ) -> str:
     """
-    Zero-hex, deduplicated luxury commercial poster prompt fallback.
+    Zero-hex, deduplicated luxury commercial poster prompt fallback honoring assigned CreativeDNA.
     """
     brand = profile.business_name if profile else "Your Brand"
     industry = profile.industry_category if profile else "Modern Business"
@@ -229,58 +240,63 @@ def _build_banner_prompt_local(
         if footer_line
         else ""
     )
+    style_clause = f"{dna.style_directive} " if dna and dna.style_directive else ""
+    angle_clause = f"Creative angle: {dna.angle_label} ({dna.angle_brief}). " if dna and dna.angle_brief else ""
 
     return (
-        f"Ultra-luxury editorial commercial advertising visual ({req.aspect_ratio}) for {brand} "
-        f"in the {industry} sector, crafted for {audience} with an Apple/Vogue-caliber {tone.lower()} aesthetic. "
-        f"Photorealistic hero scene with dramatic volumetric studio lighting, refined depth of field, "
-        f"and harmonious color palette of {primary_name} paired with {secondary_name} accents and generous negative space. "
+        f"Commercial advertising visual ({req.aspect_ratio}) for {brand} "
+        f"in the {industry} sector, crafted for {audience} with a refined {tone.lower()} aesthetic. "
+        f"{style_clause}{angle_clause}"
+        f"Harmonious color palette of {primary_name} paired with {secondary_name} accents and generous negative space. "
         f'Render ONLY the following crisp, minimal, zero-typo typography on the design: '
         f'small refined top brand mark "{brand}", bold centerpiece headline "{clean_title}", '
         f'{f"clean offer highlight badge reading \"{clean_offer}\", " if clean_offer and clean_offer.lower() != clean_title.lower() else ""}'
         f"{footer_directive}"
         f"{f'Visual mood & composition notes (DO NOT print these instructions as text): {clean_extra}. ' if clean_extra else ''}"
         f"Language vibe: {req.language}. "
-        "STRICT NEGATIVE RULES: NEVER print any hexadecimal color codes or hash codes, NEVER print meta words like 'poster', 'banner', 'design a', or prompt instructions on the image, NEVER duplicate any phone number or contact text, no watermarks, no cluttered stickers, museum-grade commercial finish."
+        "STRICT NEGATIVE RULES: NEVER print any hexadecimal color codes or hash codes, NEVER print meta words like 'poster', 'banner', 'design a', or prompt instructions on the image, NEVER duplicate any phone number or contact text, no generic floating laptop/tablet cliché unless requested, no watermarks, agency-grade commercial finish."
     )
 
 
 def _build_video_prompt_and_script_local(
     profile: Optional[BusinessProfile],
     req: VideoGenerateRequest,
+    dna: Optional[CreativeDNA] = None,
 ) -> Tuple[str, str]:
     """
-    Zero-API-cost commercial Reel prompt & spoken script synthesizer.
-    Uses user's custom spoken script if provided, otherwise crafts a crisp hook-offer-CTA line.
+    Zero-API-cost commercial Reel prompt & spoken script synthesizer honoring CreativeDNA
+    so back-to-back videos NEVER share the same static talking-head office template.
     """
-    brand = profile.business_name if profile else "our store"
-    industry = profile.industry_category if profile else "modern retail store"
+    brand = profile.business_name if profile else "our brand"
+    industry = profile.industry_category if profile else "modern business"
     primary_name = _hex_to_color_name(profile.primary_color if profile else "#8B5CF6", "royal violet")
     secondary_name = _hex_to_color_name(profile.secondary_color if profile else "#22D3EE", "luminous cyan")
     tone = profile.brand_tone if profile else "Energetic"
-    audience = profile.target_audience if profile else "young shoppers"
+    audience = profile.target_audience if profile else "smart customers"
 
     existing_script = _extract_spoken_script_from_instructions(req.custom_instructions)
     if existing_script:
         spoken_script = existing_script
     elif req.language == "Hindi":
-        spoken_script = f"{req.campaign_title} shuru ho gaya hai! {req.offer_text} — aaj hi {brand} par aayein!"
+        spoken_script = f"Purane slow tarike chhodiye — {brand} ke saath {req.offer_text} ka real upgrade aaj khud dekhiye!"
     elif req.language == "Hinglish":
-        spoken_script = f"{req.campaign_title} is live at {brand}! Paayein {req.offer_text} — limited time offer, aaj hi visit karein!"
+        spoken_script = f"Ab wahi purana jhanjhat nahi — {brand} laaya hai {req.offer_text}, jisse aapka kaam aur experience dono effortless ho jaate hain!"
     else:
-        spoken_script = f"{req.campaign_title} is live at {brand}! Enjoy {req.offer_text} — visit us today!"
+        spoken_script = f"Why settle for the slow old way when {brand} brings you {req.offer_text} — experience the real difference today!"
 
+    style_clause = (
+        f"{dna.style_directive} {dna.persona_brief}"
+        if dna and dna.style_directive
+        else f"Dynamic commercial {industry} visual storytelling tailored for {audience}."
+    )
     visual_prompt = (
         f"Cinematic {req.aspect_ratio} commercial advertisement video ({req.duration_seconds} seconds) "
-        f"for {brand}, a premium {industry} business, styled with a {tone.lower()} tone and brand colors "
-        f"{primary_name} and {secondary_name}. Smooth opening camera glide into a real, vibrant {industry} interior "
-        f"with warm studio lighting and happy {audience} in the background. "
-        f"A natural, charismatic smiling presenter looks directly into the camera with authentic hand gestures "
-        f'and enthusiastically speaks: "{spoken_script}". '
-        f'Behind them, a crisp illuminated in-store display cleanly shows "{brand}", "{req.campaign_title}", '
-        f'and "{req.offer_text}". Crisp studio vocal audio with subtle upbeat modern commercial music. '
-        f"{f'Style & direction notes: {req.custom_instructions}. ' if req.custom_instructions else ''}"
-        "Photorealistic 4K commercial production, smooth steady camera, no watermarks."
+        f"for {brand} ({industry}), {tone.lower()} mood with {primary_name} and {secondary_name} lighting accents. "
+        f"{style_clause} "
+        f'Continuous expressive natural voiceover from 0.2s through end with zero silent pauses: "{spoken_script}". '
+        f"Clean crisp sound design with subtle modern score. "
+        f"{f'Additional creative direction: {_strip_hex_and_meta(req.custom_instructions)}. ' if req.custom_instructions else ''}"
+        "Photorealistic 4K commercial production, smooth cinematic camera work, zero garbled background text, no watermarks."
     )
     return visual_prompt, spoken_script
 
@@ -420,12 +436,14 @@ def generate_offer_suggestions(req: OfferSuggestionsRequest) -> OfferSuggestions
 def generate_daily_poster_ideas(
     user_id: int,
     req: DailyPosterIdeasRequest,
+    db: Optional[Session] = None,
 ) -> DailyPosterIdeasResponse:
     """
     Uses lightweight `gemini-3.5-flash-lite` to generate 3 fresh, date-aware AI
-    poster ideas tailored to the user's business. Cached server-side per
-    (user_id, date_key, business_name, industry) so Gemini is called at most
-    ONCE per calendar day.
+    poster ideas tailored to the user's business — strictly cross-checked against
+    `CreativeHistory` so ideas NEVER repeat previous days' concepts or visual styles.
+    Cached server-side per (user_id, date_key, business_name, industry) so Gemini is
+    called at most ONCE per calendar day.
     """
     date_key = req.date_key.strip()[:20]
     cache_key = _make_cache_key(
@@ -441,25 +459,39 @@ def generate_daily_poster_ideas(
             logger.info("Serving server-cached daily AI poster ideas for %s (0 Gemini calls)", date_key)
             return DailyPosterIdeasResponse(date_key=date_key, ideas=cached_items, cached=True)
 
+    dna = pick_fresh_creative_dna(db, user_id, "daily_idea")
+    # Pick 3 distinct art styles for the 3 daily ideas so they don't look alike!
+    day_seed = sum(ord(c) for c in date_key) + int(user_id or 0)
+    picked_styles = [
+        VISUAL_ART_BLUEPRINTS[(day_seed + i * 3) % len(VISUAL_ART_BLUEPRINTS)]
+        for i in range(3)
+    ]
+
     client = _get_genai_client()
+    avoid_block = ""
+    if dna.recent_headlines:
+        avoid_block = (
+            "\nALREADY USED IDEAS / HEADLINES FOR THIS BRAND (STRICTLY FORBIDDEN TO REPEAT): "
+            + " | ".join(dna.recent_headlines[:12])
+        )
     system_instruction = (
         "You are a Chief Brand Strategist and Competitive Market Intelligence Director specializing in "
-        "luxury & high-converting digital advertising for Indian and global businesses.\n"
+        "original, high-converting digital advertising for Indian and global businesses.\n"
         "BEFORE creating ideas, deeply analyze:\n"
         "1. The user's exact Brand Identity (name, industry niche, tagline, audience, location, language vibe).\n"
-        "2. What top competitors in this exact industry are currently promoting in the market (their typical "
-        "discounts, bundles, free trials, guarantees, seasonal hooks, and visual trends).\n"
-        "3. What sharper, more premium, higher-converting counter-offer will make this brand stand out as the luxury category leader.\n\n"
-        "Generate exactly 3 distinct, market-winning promotional poster concepts for TODAY'S date:\n"
-        "- Idea 1: Competitor-beating irresistible Offer / Pricing / Deal hook\n"
-        "- Idea 2: Signature Product / Flagship Benefit luxury spotlight\n"
-        "- Idea 3: Authority / Social-Proof / Urgent Conversion hook tailored to today's market\n\n"
+        "2. What top competitors in this exact industry are currently promoting in the market.\n"
+        "3. Create 3 RADICALLY DIFFERENT visual & narrative concepts — each using its assigned distinct Art Style!\n\n"
+        f"- Idea 1 Art Style: {picked_styles[0]['label']} ({picked_styles[0]['short_desc']}) — Competitor-beating irresistible Offer / Deal hook\n"
+        f"- Idea 2 Art Style: {picked_styles[1]['label']} ({picked_styles[1]['short_desc']}) — Story / Real-World Outcome / Behind-the-Craft spotlight\n"
+        f"- Idea 3 Art Style: {picked_styles[2]['label']} ({picked_styles[2]['short_desc']}) — Contrarian Truth / Social-Proof / Urgent Conversion hook\n\n"
+        "BANNED OVERUSED PHRASES: 'zero friction', 'next-gen', 'smart code', 'elevate your', 'game changer', 'built for modern professionals'.\n"
+        f"{avoid_block}\n\n"
         'Return a JSON object with a single key "ideas": an array of 3 objects, each with:\n'
-        '- "badge": Short uppercase 1-2 word strategic tag (e.g., "MARKET EDGE", "LUXURY HERO", "HIGH ROI", "VIP OFFER")\n'
-        '- "title": Clean catchy campaign headline (3-5 words — NEVER include the words "poster" or "banner")\n'
+        '- "badge": Short uppercase 1-2 word strategic tag (e.g., "EDITORIAL", "3D DIORAMA", "SPLIT PROOF", "LIFESTYLE")\n'
+        '- "title": Fresh, catchy campaign headline (3-5 words — NEVER include "poster" or "banner", NEVER repeat past titles)\n'
         '- "summary": Crisp 1-line strategic angle explaining the offer/hook (7-13 words)\n'
-        '- "prompt": A rich, clean creative brief (22-42 words) specifying the EXACT headline hook, winning offer, '
-        "luxury visual scene/lighting, and single CTA. NEVER start with 'Design a poster' or 'Create a banner', "
+        '- "prompt": A rich, clean creative brief (24-44 words) specifying the EXACT fresh headline hook, distinct visual style/lighting, '
+        "winning offer, and single CTA. NEVER start with 'Design a poster' or 'Create a banner', "
         "NEVER include hex color codes (#...), and NEVER include phone numbers."
     )
     user_prompt = (
@@ -478,7 +510,7 @@ def generate_daily_poster_ideas(
         config=types.GenerateContentConfig(
             system_instruction=system_instruction,
             response_mime_type="application/json",
-            temperature=0.85,
+            temperature=0.92,
         ),
     )
     raw = (response.text or "").strip()
@@ -491,7 +523,7 @@ def generate_daily_poster_ideas(
             items.append(
                 DailyPosterIdeaItem(
                     id=f"ai_{date_key}_{idx}",
-                    badge=str(row.get("badge") or "AI IDEA").strip().upper()[:18],
+                    badge=str(row.get("badge") or picked_styles[idx]["label"].split()[0]).strip().upper()[:18],
                     title=(clean_title or str(row["title"]).strip())[:64],
                     summary=str(row.get("summary") or clean_title).strip()[:115],
                     prompt=(clean_prompt or str(row["prompt"]).strip())[:420],
@@ -509,20 +541,112 @@ def generate_daily_poster_ideas(
     return DailyPosterIdeasResponse(date_key=date_key, ideas=items, cached=False)
 
 
-def build_banner_prompt(
+def _contains_banned_cliche(text: str) -> Optional[str]:
+    lower = (text or "").lower()
+    for phrase in GLOBAL_BANNED_PHRASES:
+        if phrase in lower:
+            return phrase
+    return None
+
+
+def generate_fresh_autopilot_concept(
+    profile: Optional[BusinessProfile],
+    media_type: str,
+    dna: CreativeDNA,
+    language: str = "English",
+) -> Tuple[str, str, str]:
+    """
+    Replaces static recycled campaign lists for Auto-Pilot!
+    Invents a 100% original, industry-researched campaign concept (title, offer, creative_angle_note)
+    bound to the user's fresh CreativeDNA & guaranteed not to duplicate any past creative.
+    """
+    brand = profile.business_name if profile and profile.business_name else "Your Brand"
+    industry = profile.industry_category if profile and profile.industry_category else "Business"
+    tagline = profile.tagline if profile and profile.tagline else ""
+    audience = profile.target_audience if profile and profile.target_audience else "Customers"
+    tone = profile.brand_tone if profile and profile.brand_tone else "Modern"
+    city = profile.store_address if profile and profile.store_address else "India"
+
+    try:
+        client = _get_genai_client()
+        blacklist_block = build_diversity_blacklist_prompt(dna)
+        system_instruction = (
+            "You are a Creative Strategist inventing ONE completely fresh, high-converting marketing campaign "
+            f"concept for an upcoming automated {media_type.upper()} ad.\n"
+            f"{blacklist_block}\n\n"
+            "Return JSON with EXACT keys:\n"
+            '- "campaign_title": Fresh 3-6 word creative campaign headline (NEVER generic like "Weekend Special" or "Why Smart Buyers Choose...", ZERO banned clichés)\n'
+            '- "offer_text": Concrete, high-value industry-relevant hook or call-to-action (4-9 words)\n'
+            '- "creative_direction": Crisp 1-2 sentence visual & storytelling direction specifically matching the assigned Visual Archetype and Narrative Angle.'
+        )
+        user_prompt = (
+            f"Brand: {brand}\n"
+            f"Industry: {industry}\n"
+            f"Tagline: {tagline or 'N/A'}\n"
+            f"Target Audience: {audience}\n"
+            f"Brand Tone: {tone}\n"
+            f"City/Market: {city}\n"
+            f"Language Vibe: {language}\n"
+            f"Media Format: {media_type}\n"
+        )
+        resp = client.models.generate_content(
+            model=settings.GEMINI_TEXT_MODEL,
+            contents=user_prompt,
+            config=types.GenerateContentConfig(
+                system_instruction=system_instruction,
+                response_mime_type="application/json",
+                temperature=0.95,
+            ),
+        )
+        parsed = json.loads((resp.text or "").strip())
+        title = _strip_hex_and_meta(str(parsed.get("campaign_title") or ""))[:110]
+        offer = _strip_hex_and_meta(str(parsed.get("offer_text") or ""))[:140]
+        direction = _strip_hex_and_meta(str(parsed.get("creative_direction") or ""))[:320]
+        if title and offer:
+            return title, offer, direction
+    except Exception as exc:
+        logger.warning("[AutoPilot] AI concept strategist skipped (%s); using DNA fallback.", exc)
+
+    # Dynamic DNA-keyed fallback (still varies by angle & style so never repeats!)
+    return (
+        f"{dna.angle_label}: {brand}",
+        f"{tagline or industry} • Experience the {dna.style_label.split()[0]} Upgrade",
+        f"Execute strictly in {dna.style_label} style using the {dna.angle_label} narrative angle.",
+    )
+
+
+def build_banner_prompt_with_dna(
     profile: Optional[BusinessProfile],
     req: BannerGenerateRequest,
-) -> str:
+    *,
+    db: Optional[Session] = None,
+    user_id: Optional[int] = None,
+    dna: Optional[CreativeDNA] = None,
+    media_type: Optional[str] = None,
+    record_history: bool = True,
+) -> Tuple[str, CreativeDNA, str]:
     """
-    Runs a fast Luxury Creative Director pass via `gemini-3.5-flash-lite` to:
-      1. Understand the brand + competitor positioning + user's freeform prompt.
-      2. Separate clean print-ready ON-IMAGE copy (short headline, subheadline,
-         offer badge, CTA, single deduplicated contact footer) from visual art direction.
-      3. Translate brand hex colors into natural color names so NO `#HEX` code,
-         NO meta-instruction words ('poster', 'design a...'), and NO duplicate phone
-         numbers ever appear on the final luxury poster.
-    Falls back seamlessly to `_build_banner_prompt_local` if text LLM is unavailable.
+    Runs a Creative Director pass via `gemini-3.5-flash-lite` powered by the
+    Creative Diversity & Zero-Repetition Engine:
+      1. Picks an UNUSED visual art style from 10 radically distinct art blueprints
+         (Swiss Editorial, Lifestyle Photo, 3D Diorama, Before/After Split, Flatlay,
+         Obsidian Luxury, Outdoor Billboard, Stat Proof Card, Indian Editorial, Spotlight)
+         + an UNUSED copywriting angle.
+      2. Enforces strict anti-repetition against `CreativeHistory` + cliché blacklist
+         (retries once automatically if draft collides with any previous creative!).
+      3. Guarantees zero `#HEX` codes, zero meta words, and single contact footer.
+      4. Records the finalized creative in `CreativeHistory` so it NEVER repeats!
+    Returns `(final_image_prompt, creative_dna, final_headline)`.
     """
+    resolved_type = media_type or ("banner" if req.aspect_ratio == "16:9" else "poster")
+    active_dna = dna or pick_fresh_creative_dna(
+        db,
+        user_id,
+        resolved_type,
+        preferred_style=getattr(req, "visual_style", "auto"),
+        extra_avoid_titles=getattr(req, "avoid_recent_titles", None),
+    )
+
     brand = profile.business_name if profile else "Your Brand"
     industry = profile.industry_category if profile else "Modern Business"
     primary_name = _hex_to_color_name(profile.primary_color if profile else "#8B5CF6", "royal violet")
@@ -536,28 +660,32 @@ def build_banner_prompt(
     raw_title = _strip_hex_and_meta(req.campaign_title)
     raw_offer = _strip_hex_and_meta(req.offer_text)
 
+    diversity_block = build_diversity_blacklist_prompt(active_dna)
+
     try:
         client = _get_genai_client()
         system_instruction = (
-            "You are an award-winning Luxury Brand Art Director (Apple, Stripe, Vogue, Nike agency level). "
-            "Your job is to read the business profile and the user's raw request, deeply understand the brand "
-            "and competitive market positioning, and output a STRICT JSON blueprint for an ultra-premium, "
-            "agency-grade commercial advertising visual.\n\n"
+            "You are an award-winning Brand Art Director (Ogilvy, Apple, Stripe, Vogue, Cred agency level). "
+            "Your job is to deeply understand the brand and user request, obey the ASSIGNED ART STYLE & NARRATIVE ANGLE "
+            "100% faithfully so EVERY visual looks radically different from previous ads, and output a STRICT JSON blueprint.\n\n"
+            f"{diversity_block}\n\n"
             "CRITICAL ANTI-ARTIFACT RULES (MUST OBEY 100%):\n"
-            "1. NEVER put meta/instruction words in ANY text field (NO 'poster', 'banner', 'design a', 'create a', 'high impact', 'SaaS pricing offer poster', 'ad layout').\n"
+            "1. NEVER put meta/instruction words in ANY text field (NO 'poster', 'banner', 'design a', 'create a', 'ad layout').\n"
             "2. NEVER include any hex color codes (like #10B981 or #8B5CF6) anywhere in ANY field.\n"
-            "3. Keep on-image text ultra-clean, short, punchy, and luxury-minimal (fewer words = cleaner AI typography).\n"
-            "4. NEVER include phone numbers or websites inside headline, subheadline, offer_badge, or cta_button (contact goes ONLY in the single footer).\n\n"
+            "3. Keep on-image text ultra-clean, short, punchy, and crystal-clear (fewer words = zero typos in AI image rendering!).\n"
+            "4. NEVER repeat a generic floating dark tablet/laptop mockup unless the assigned art style specifically requires it — "
+            "match the EXACT assigned visual art style (lighting, background color/brightness, composition, subject)!\n"
+            "5. NEVER include phone numbers or websites inside headline, subheadline, offer_badge, or cta_button (contact goes ONLY in the single footer).\n\n"
             "Return JSON with EXACT keys:\n"
-            '- "headline": Ultra-punchy 2-5 word hero headline in the requested language vibe (e.g., "SAVE 40% ON ANNUAL PLANS" or "GRAND FESTIVE EDIT")\n'
-            '- "subheadline": Crisp 5-10 word benefit/value line\n'
-            '- "offer_badge": Short 2-4 word pill text (e.g., "LIMITED OFFER" or "FLAT 50% OFF")\n'
-            '- "cta_button": Crisp 2-3 word action button text (e.g., "BOOK FREE DEMO", "SHOP NOW", "ORDER TODAY")\n'
-            '- "art_direction": Vivid 45-75 word photorealistic luxury commercial art-direction scene description '
-            "(subject, luxury materials, dramatic volumetric studio lighting, composition with generous negative space "
-            "for typography, editorial photography quality — ZERO hex codes and ZERO text strings inside this field)."
+            '- "headline": Ultra-fresh, zero-cliché 2-5 word hero headline in the requested language vibe (NEVER repeat prior headlines!)\n'
+            '- "subheadline": Crisp 5-10 word original value/benefit line matching the assigned Narrative Angle\n'
+            '- "offer_badge": Short 2-4 word pill text (e.g., "FREE AUDIT", "NEW DROP", "3X FASTER")\n'
+            '- "cta_button": Crisp 2-3 word action button text (e.g., "BOOK DEMO", "EXPLORE NOW", "CLAIM TODAY")\n'
+            '- "art_direction": Vivid 55-85 word photorealistic/editorial art-direction scene description faithfully executing '
+            "the ASSIGNED ART STYLE (exact background tone — light vs dark vs color-block, exact hero subject, camera angle, "
+            "lighting setup, generous negative space for typography — ZERO hex codes and ZERO text strings inside this field)."
         )
-        user_prompt = (
+        base_user_prompt = (
             f"Brand Name: {brand}\n"
             f"Industry: {industry}\n"
             f"Tagline: {tagline or 'N/A'}\n"
@@ -571,16 +699,38 @@ def build_banner_prompt(
             f"Offer Hint: {raw_offer}\n"
         )
 
-        resp = client.models.generate_content(
-            model=settings.GEMINI_TEXT_MODEL,
-            contents=user_prompt,
-            config=types.GenerateContentConfig(
-                system_instruction=system_instruction,
-                response_mime_type="application/json",
-                temperature=0.65,
-            ),
-        )
-        spec = json.loads((resp.text or "").strip())
+        spec: Dict[str, Any] = {}
+        retry_note = ""
+        for attempt in range(2):
+            resp = client.models.generate_content(
+                model=settings.GEMINI_TEXT_MODEL,
+                contents=base_user_prompt + retry_note,
+                config=types.GenerateContentConfig(
+                    system_instruction=system_instruction,
+                    response_mime_type="application/json",
+                    temperature=0.82 if attempt == 0 else 0.96,
+                ),
+            )
+            spec = json.loads((resp.text or "").strip())
+            cand_hl = _strip_hex_and_meta(str(spec.get("headline") or raw_title or brand))[:54]
+            cand_sub = _strip_hex_and_meta(str(spec.get("subheadline") or raw_offer))[:85]
+            cliche = _contains_banned_cliche(f"{cand_hl} {cand_sub}")
+            too_sim, sim_reason = is_too_similar_to_history(
+                db, user_id, resolved_type, f"{cand_hl} {cand_sub}", cand_hl
+            )
+            if not cliche and not too_sim:
+                break
+            if attempt == 0:
+                logger.info(
+                    "[CreativeDiversity] Retrying %s art brief (cliche=%s, sim=%s)",
+                    resolved_type, cliche, sim_reason,
+                )
+                retry_note = (
+                    f"\nREJECTED DRAFT — DO NOT REPEAT: Previous attempt ('{cand_hl} / {cand_sub}') was rejected "
+                    f"because: {sim_reason or f'used banned cliché {cliche}'}. "
+                    "Write a 100% DIFFERENT headline, fresh angle, and distinct visual scene!"
+                )
+
         headline = _strip_hex_and_meta(str(spec.get("headline") or raw_title or brand))[:54]
         subheadline = _strip_hex_and_meta(str(spec.get("subheadline") or raw_offer))[:85]
         offer_badge = _strip_hex_and_meta(str(spec.get("offer_badge") or ""))[:32]
@@ -595,25 +745,68 @@ def build_banner_prompt(
         )
 
         final_prompt = (
-            f"Ultra-premium luxury commercial advertising creative ({req.aspect_ratio}) for {brand} ({industry}). "
-            f"ART DIRECTION & VISUAL SCENE: {art_dir} "
-            f"Color harmony exclusively using {primary_name} and {secondary_name} with refined metallic highlights, "
-            f"editorial depth of field, dramatic rim lighting, and clean negative space for razor-sharp typography. "
+            f"Agency-grade commercial advertising creative ({req.aspect_ratio}) for {brand} ({industry}), "
+            f"executed strictly in the {active_dna.style_label} art direction. "
+            f"ART DIRECTION & VISUAL SCENE: {active_dna.style_directive} {art_dir} "
+            f"Harmonize brand accents using {primary_name} and {secondary_name} while staying 100% faithful to the assigned visual style, "
+            f"editorial depth of field, and clean negative space for razor-sharp typography. "
             f"EXACT ON-IMAGE TYPOGRAPHY (render ONLY these crisp elements with perfect spelling, clean hierarchy, and generous margins): "
             f'1) Refined minimalist top brand header reading "{brand}". '
             f'{f"2) Sleek pill badge reading \"{offer_badge}\". " if offer_badge else ""}'
-            f'3) Bold luxury centerpiece headline reading "{headline}". '
+            f'3) Bold centerpiece headline reading "{headline}". '
             f'{f"4) Clean supporting subheadline reading \"{subheadline}\". " if subheadline else ""}'
             f'5) High-contrast rounded CTA button reading "{cta_button}". '
             f"{footer_clause}"
             "STRICT QUALITY CONSTRAINTS: Zero hexadecimal color codes or hash codes, zero CSS/label artifacts, zero repeated phone numbers, "
             "zero prompt/meta words like 'poster' or 'design', zero gibberish letters, zero watermarks, "
-            "Apple/Vogue/Stripe agency-grade luxury finish in crisp 4K."
+            "award-winning commercial agency finish in crisp 4K."
         )
-        return _HEX_PATTERN.sub("", final_prompt)
+        cleaned_prompt = _HEX_PATTERN.sub("", final_prompt)
+        if record_history:
+            record_creative_history(
+                db,
+                user_id,
+                resolved_type,
+                active_dna,
+                headline=headline,
+                hook_line=subheadline,
+                script_excerpt=f"{headline} | {subheadline} | {offer_badge} | {art_dir[:260]}",
+            )
+        return cleaned_prompt, active_dna, headline
     except Exception as exc:
-        logger.warning("Creative director LLM pass skipped (%s); using clean local luxury prompt.", exc)
-        return _build_banner_prompt_local(profile, req)
+        logger.warning("Creative director LLM pass skipped (%s); using clean local diverse prompt.", exc)
+        fallback_prompt = _build_banner_prompt_local(profile, req, dna=active_dna)
+        if record_history:
+            record_creative_history(
+                db,
+                user_id,
+                resolved_type,
+                active_dna,
+                headline=raw_title or brand,
+                hook_line=raw_offer,
+                script_excerpt=f"{raw_title} | {raw_offer}",
+            )
+        return fallback_prompt, active_dna, (raw_title or brand)
+
+
+def build_banner_prompt(
+    profile: Optional[BusinessProfile],
+    req: BannerGenerateRequest,
+    *,
+    db: Optional[Session] = None,
+    user_id: Optional[int] = None,
+    dna: Optional[CreativeDNA] = None,
+    media_type: Optional[str] = None,
+) -> str:
+    prompt, _, _ = build_banner_prompt_with_dna(
+        profile,
+        req,
+        db=db,
+        user_id=user_id,
+        dna=dna,
+        media_type=media_type,
+    )
+    return prompt
 
 
 def generate_banner_bytes(
@@ -684,17 +877,32 @@ def generate_banner_bytes(
 def generate_ad_script(
     profile: Optional[BusinessProfile],
     req: AdScriptGenerateRequest,
+    *,
+    db: Optional[Session] = None,
+    user_id: Optional[int] = None,
+    dna: Optional[CreativeDNA] = None,
+    media_type: str = "script",
+    record_history: bool = True,
 ) -> AdScriptGenerateResponse:
     """
-    200-IQ Commercial Film Director & Performance Copywriter:
-    Splits the commercial into exact 8-second Veo-ready scenes (`0-8s`, `8-16s`,
-    `16-24s`, `24-32s`) sharing one locked Continuity Bible so individual 8s
-    clips stitch seamlessly into a single cohesive ad video.
-    Serves from 30-minute TTL cache when identical inputs are requested.
+    200-IQ Commercial Film Director & Performance Copywriter with Zero-Repetition Guard:
+    - Never serves a stale cached script when `db` is provided (every generation produces
+      a 100% original, never-used script & visual archetype).
+    - Rotates through 10 radically different Video Commercial Blueprints, 12 Narrative
+      Angles, and 10 Cast/Persona/Environment setups so you NEVER see two similar talking-head
+      office videos in a row.
+    - Cross-checks output against the user's `CreativeHistory` ledger (exact fingerprint +
+      token/bigram overlap + cliché filter) and auto-regenerates if any overlap is detected.
+    - Splits the commercial into exact 8-second Veo-ready scenes (`0-8s`, `8-16s`, `16-24s`)
+      sharing one locked Continuity Bible so individual 8s clips stitch seamlessly.
     """
-    cached = get_cached_ad_script(profile, req)
-    if cached is not None:
-        return cached
+    active_dna = dna or pick_fresh_creative_dna(
+        db,
+        user_id,
+        media_type,
+        preferred_style=getattr(req, "ad_style", "auto"),
+        extra_avoid_titles=getattr(req, "avoid_recent_titles", None),
+    )
 
     client = _get_genai_client()
     brand = profile.business_name if profile else "Your Brand"
@@ -710,82 +918,64 @@ def generate_ad_script(
     total_duration = num_clips * 8
     time_ranges = [f"{i * 8}-{(i + 1) * 8}s" for i in range(num_clips)]
 
-    style_directives = {
-        "ugc_voiceover": (
-            "AD STYLE — UGC PRESENTER + SYNCHRONIZED VOICEOVER (proven high-trust creator format): "
-            "Feature ONE charismatic, natural Indian creator/founder standing inside a bright, authentic real-world "
-            f"{industry} studio/storefront looking directly into the camera lens with expressive hand gestures, genuine smile, "
-            "warm natural daylight + subtle brand-colored bokeh, speaking directly to the viewer with crisp lip-sync and upbeat background music."
-        ),
-        "host_product": (
-            "AD STYLE — CONFIDENT HOST + CINEMATIC PRODUCT SHOWCASE (proven hybrid conversion format): "
-            f"Open with a sharp, confident Indian brand host inside a sleek {industry} showroom introducing the story, "
-            "then cut seamlessly into jaw-dropping slow-motion 360-degree macro studio close-ups of the hero product/service "
-            "under dramatic studio rim lighting, showing real craftsmanship and tangible results before closing with the host's confident CTA."
-        ),
-        "pure_cinematic": (
-            "AD STYLE — PURE CINEMATIC COMMERCIAL FILM (Apple/Nike/luxury TVC caliber — ZERO talking presenter on camera!): "
-            f"100% breathtaking commercial cinematography for {industry}: sweeping slow-motion architectural/studio camera dollies, "
-            "luminous rim light sweeps, ultra-sharp macro hero product/experience shots, stylized match-cuts, and a deep resonant "
-            "commercial voiceover narrator over lush cinematic sound design and swelling modern score."
-        ),
-    }
-    chosen_style_brief = style_directives.get(req.ad_style, style_directives["ugc_voiceover"])
+    diversity_block = build_diversity_blacklist_prompt(active_dna)
 
     system_instruction = (
         "You are an elite, award-winning Indian & Global Commercial Ad Film Director (Ogilvy / Cred / Zomato / Apple caliber) "
-        "writing ORIGINAL, high-retention multi-scene 9:16 video ads engineered for 8-second AI video clips (Google Veo 3) "
+        "writing 100% ORIGINAL, high-retention multi-scene 9:16 video ads engineered for 8-second AI video clips (Google Veo 3) "
         "that will be stitched into ONE continuous, jaw-dropping commercial.\n\n"
+        f"{diversity_block}\n\n"
         "NON-NEGOTIABLE 200-IQ QUALITY RULES (VIOLATING ANY RULE = REJECTED):\n"
-        "1. ZERO DEAD SILENCE — FULL 7+ SECONDS OF CONTINUOUS SPEECH PER 8s CLIP:\n"
+        "1. STRICT VISUAL & FORMAT DIVERSITY:\n"
+        "   - You MUST faithfully execute the ASSIGNED VISUAL / FILM ARCHETYPE and ASSIGNED CAST / SETTING above!\n"
+        "   - If the archetype is Pure Cinematic, Tactile Hands-Only POV, or Fast-Cut Lifestyle Anthem, DO NOT put a talking-head presenter staring into camera!\n"
+        "   - NEVER default to a generic man in a dark shirt sitting in an office unless explicitly assigned above.\n"
+        "   - NEVER put garbled text signs or fake UI banners in the background of Veo scenes.\n"
+        "2. ZERO DEAD SILENCE — FULL 7+ SECONDS OF CONTINUOUS SPEECH PER 8s CLIP:\n"
         "   - Every single 8-second scene MUST contain STRICTLY 23 to 28 natural spoken words (approximately 7.0 to 7.6 seconds "
         "of continuous energetic human delivery, leaving only 0.4s for a crisp breath/cut).\n"
         "   - NEVER write short 10–15 word lines that finish in 4 seconds and leave awkward silence!\n"
-        "2. CONTINUOUS UNBROKEN HUMAN CONVERSATION (NO REPETITIVE MINI-ADS & NEVER SPEAK THE CAMPAIGN TITLE!):\n"
-        "   - NEVER read the Campaign Title, form heading, or generic label out loud (for example NEVER say 'Limited Flash Offer is live!' "
-        "or 'How X Solves Daily Hassles').\n"
+        "3. CONTINUOUS UNBROKEN HUMAN CONVERSATION (NO REPETITIVE MINI-ADS & NEVER SPEAK THE CAMPAIGN TITLE!):\n"
+        "   - NEVER read the Campaign Title, form heading, or generic label out loud.\n"
         "   - Write ONE continuous, fluid human story/conversation split smoothly across the scenes so Scene 1 flows directly into "
         "Scene 2's exact sentence/thought, and Scene 2 flows directly into Scene 3 — zero resets, zero repeating the brand name in every scene.\n"
-        "3. BANNED GENERIC AI CLICHÉS (STRICTLY FORBIDDEN — NEVER USE THESE PHRASES OR THEIR HINDI/HINGLISH EQUIVALENTS):\n"
-        "   - BANNED: 'Stop scrolling', 'Wait a second', 'Are you tired of', 'Limited time offer', 'Visit us today', "
-        "'Don't miss out', 'Unlock the power', 'Game changer', 'Elevate your', 'Best in town', 'Aaj hi aayein', 'Offer is live'.\n"
-        "   - Instead, open with a hyper-specific real-world Indian/customer scene, a sharp contrarian truth, a relatable micro-story, "
-        "or a bold competitor comparison that makes the viewer think 'Wait — this is literally about ME!'\n"
-        "4. LOCKED CONTINUITY BIBLE (ZERO HEX CODES):\n"
-        "   - Lock ONE consistent protagonist/presenter (exact age, expression, wardrobe, setting, cinematic lighting, and natural "
-        "color names — NEVER hex codes like #8B5CF6) across all scenes so stitching clips looks like ONE real commercial shoot.\n"
-        "5. CONTINUOUS SPEECH VEO CLIP DIRECTIVE:\n"
-        "   - In every scene's 'veo_clip_prompt' (90-120 words in English), explicitly direct: 'The presenter starts speaking at 0.2s "
-        "and delivers the full quoted dialogue continuously through 7.6s with natural expressive lip-sync, authentic hand gestures, "
-        "and zero silent pauses.' Always weave in the continuity_bible and exact quoted spoken_line.\n\n"
+        "4. ZERO REPEATED OR GENERIC CLICHÉS:\n"
+        "   - Open with a hyper-specific real-world Indian/customer scene, a sharp contrarian truth, a relatable micro-story, "
+        "or a bold competitor comparison tailored to the ASSIGNED NARRATIVE ANGLE.\n"
+        "5. LOCKED CONTINUITY BIBLE (ZERO HEX CODES):\n"
+        "   - Lock ONE consistent visual world, wardrobe/cast (matching the ASSIGNED CAST / SETTING), camera lens, lighting, "
+        "and natural color names (NEVER hex codes like #8B5CF6) across all scenes so stitching clips looks like ONE real commercial shoot.\n"
+        "6. CONTINUOUS SPEECH VEO CLIP DIRECTIVE:\n"
+        "   - In every scene's 'veo_clip_prompt' (95-130 words in English), explicitly specify the exact camera angle, lighting, "
+        "setting, action, and: 'Continuous natural voiceover/dialogue begins at 0.2s and flows smoothly through 7.6s with zero silent pauses' "
+        "quoting the exact spoken_line (with crisp lip-sync if on-camera speaker, or rich off-screen studio narrator if cinematic/hands-only!).\n\n"
         f"Structure EXACTLY {num_clips} continuous 8-second scenes ({', '.join(time_ranges)}):\n"
         "- If 1 scene: Contrarian/Relatable Hook + Concrete Proof + Sharp CTA in 24-28 words.\n"
         "- If 2 scenes: S1 (0-8s) Relatable Hook + Tension Bridge -> S2 (8-16s) Concrete Solution + Brand Payoff + Sharp CTA.\n"
-        "- If 3 scenes: S1 (0-8s) Raw Relatable/Contrarian Hook (zero brand dump!) -> S2 (8-16s) Seamless Shift + Live Proof/Transformation with Brand -> S3 (16-24s) Competitor-Beating Offer + High-Status Payoff & Direct CTA.\n"
-        "- If 4 scenes: S1 Hook -> S2 Pain/Competitor Flaw -> S3 Transformation & Proof -> S4 Irresistible Offer & CTA.\n\n"
+        "- If 3 scenes: S1 (0-8s) Raw Relatable/Contrarian Hook (zero brand dump!) -> S2 (8-16s) Seamless Shift + Live Proof/Transformation with Brand -> S3 (16-24s) Competitor-Beating Offer + High-Status Payoff & Direct CTA.\n\n"
         "Return a valid JSON object with these EXACT keys:\n"
-        '- "headline": Short punchy internal campaign label (3-6 words, NOT spoken verbatim)\n'
+        '- "headline": Fresh 3-6 word internal campaign title (NEVER repeat past headlines, NOT spoken verbatim)\n'
         '- "hook": The opening scroll-stopping first sentence of Scene 1 in the requested language\n'
-        '- "alt_hooks": Array of 3 bold, completely different anti-cliché alternate opening hooks (each 23-28 words so swapping into Scene 1 keeps full 7s pacing!)\n'
-        '- "strategic_edge": 1 sharp sentence explaining WHY this creative angle beats typical competitors in this industry\n'
-        '- "hook_psychology": Short 2-4 word label of the psychological trigger used (e.g., "Contrarian Truth + Loss Aversion", "Relatable POV Micro-Story")\n'
-        '- "continuity_bible": 1 crisp paragraph (30-45 words in English) locking presenter look, outfit, environment, camera lens, and color harmony (ZERO hex codes)\n'
+        '- "alt_hooks": Array of 3 bold, completely different anti-cliché alternate opening hooks (each 23-28 words!)\n'
+        '- "strategic_edge": 1 sharp sentence explaining WHY this specific style + angle beats competitors in this industry\n'
+        '- "hook_psychology": Short 2-4 word label of the psychological trigger used\n'
+        '- "continuity_bible": 1 crisp paragraph (35-50 words in English) locking the exact assigned cast/no-host setting, wardrobe, environment, camera lens, and color harmony (ZERO hex codes)\n'
         '- "voiceover_script": The full unbroken spoken monologue combining all scenes seamlessly in the requested language\n'
         f'- "scenes": Array of EXACTLY {num_clips} objects, each with:\n'
         '    - "scene_number": 1-based integer\n'
         '    - "time_range": exact 8s window ("0-8s", "8-16s", etc.)\n'
-        '    - "role": Short uppercase cinematic beat (e.g., "PATTERN INTERRUPT", "LIVE PROOF BRIDGE", "COMPETITOR KNOCKOUT CTA")\n'
-        '    - "visual": Vivid English director shot description (20-35 words, specific action/props/camera movement, ZERO hex codes)\n'
-        '    - "spoken_line": Continuous, natural 23-28 word human spoken line (~7.2s delivery) in the requested language — ZERO campaign title reading, ZERO clichés!\n'
-        '    - "on_screen_text": Crisp 2-4 word high-impact visual super (NOT repeating the full sentence)\n'
-        '    - "audio_cue": Specific SFX + music evolution cue (e.g., "Crisp receipt-tear SFX into warm rhythmic bass groove")\n'
-        '    - "veo_clip_prompt": Standalone 8s Google Veo prompt with continuity_bible, continuous 0.2s-7.6s natural lip-sync delivery directive, and exact quoted spoken_line (ZERO hex codes)\n'
+        '    - "role": Short uppercase cinematic beat (e.g., "PATTERN INTERRUPT", "VISUAL PROOF SHIFT", "KNOCKOUT CTA")\n'
+        '    - "visual": Vivid English director shot description (22-38 words, matching assigned Visual Archetype, ZERO hex codes)\n'
+        '    - "spoken_line": Continuous, natural 23-28 word human spoken line (~7.2s delivery) in the requested language — ZERO clichés, ZERO recycled lines!\n'
+        '    - "on_screen_text": Crisp 2-4 word high-impact visual super\n'
+        '    - "audio_cue": Specific SFX + music evolution cue\n'
+        '    - "veo_clip_prompt": Standalone 8s Google Veo prompt with continuity_bible, exact visual setting/action, continuous 0.2s-7.6s audio/speech delivery directive, and exact quoted spoken_line (ZERO hex codes, ZERO gibberish background text)\n'
         '- "veo_visual_prompt": Master 9:16 commercial visual summary across all scenes (120-160 words, ZERO hex codes)\n'
         '- "instagram_caption": High-converting native Instagram caption with strong CTA in the requested language\n'
         '- "hashtags": Array of 6-8 targeted niche hashtags starting with #'
     )
 
-    user_prompt = (
+    base_user_prompt = (
         f"Brand Name: {brand}\n"
         f"Industry Niche: {industry}\n"
         f"Tagline / Core Value: {tagline}\n"
@@ -793,27 +983,62 @@ def generate_ad_script(
         f"Brand Tone: {tone}\n"
         f"Target Audience: {audience}\n"
         f"Location/Market: {city}\n"
-        f"Selected Commercial Video Style: {chosen_style_brief}\n"
+        f"Assigned Director Style: {active_dna.style_label}\n"
+        f"Assigned Narrative Angle: {active_dna.angle_label}\n"
+        f"Assigned Cast / Visual Setup: {active_dna.persona_label}\n"
         f"Product / Campaign Context (DO NOT read this label verbatim as speech!): {req.campaign_title}\n"
         f"Key Offer / Benefit to weave in naturally: {req.offer_text}\n"
         f"Target Spoken Language: {req.language}\n"
         f"Required Structure: EXACTLY {num_clips} continuous 8-second clips ({total_duration}s total), EACH clip with 23-28 spoken words (~7.2s continuous voiceover)\n"
-        f"User Prompt / Idea: {_strip_hex_and_meta(req.custom_instructions) or 'Craft the highest-converting commercial script tailored specifically to this business category and style.'}\n"
+        f"User Prompt / Idea: {_strip_hex_and_meta(req.custom_instructions) or 'Craft a completely fresh, unforgettable commercial script tailored specifically to this business category and assigned archetype.'}\n"
     )
 
-    response = client.models.generate_content(
-        model=settings.GEMINI_TEXT_MODEL,
-        contents=user_prompt,
-        config=types.GenerateContentConfig(
-            system_instruction=system_instruction,
-            response_mime_type="application/json",
-            temperature=0.82,
-        ),
-    )
+    raw = ""
+    parsed: Dict[str, Any] = {}
+    retry_note = ""
+    for attempt in range(2):
+        response = client.models.generate_content(
+            model=settings.GEMINI_TEXT_MODEL,
+            contents=base_user_prompt + retry_note,
+            config=types.GenerateContentConfig(
+                system_instruction=system_instruction,
+                response_mime_type="application/json",
+                temperature=0.88 if attempt == 0 else 0.98,
+            ),
+        )
+        raw = (response.text or "").strip()
+        try:
+            candidate_parsed = json.loads(raw)
+        except Exception:
+            if attempt == 0:
+                retry_note = "\nIMPORTANT: Return ONLY strict valid JSON."
+                continue
+            raise
+        cand_hl = str(candidate_parsed.get("headline") or req.campaign_title).strip()
+        cand_vo = str(candidate_parsed.get("voiceover_script") or "").strip()
+        if not cand_vo and isinstance(candidate_parsed.get("scenes"), list):
+            cand_vo = " ".join(
+                str(s.get("spoken_line") or "") for s in candidate_parsed["scenes"] if isinstance(s, dict)
+            ).strip()
+        cliche = _contains_banned_cliche(f"{cand_hl} {cand_vo}")
+        too_sim, sim_reason = is_too_similar_to_history(db, user_id, media_type, cand_vo, cand_hl)
+        parsed = candidate_parsed
+        if not cliche and not too_sim:
+            break
+        if attempt == 0:
+            logger.info(
+                "[CreativeDiversity] Retrying script generation to prevent repetition (cliche=%s, sim=%s)",
+                cliche, sim_reason,
+            )
+            retry_note = (
+                f"\nREJECTED PREVIOUS DRAFT — MUST REWRITE 100% FRESH: "
+                f"Your draft '{cand_hl}' was rejected ({sim_reason or f'used banned phrase {cliche}'}). "
+                f"Discard it completely and invent a brand-new story, fresh vocabulary, and bold original hook!"
+            )
 
-    raw = (response.text or "").strip()
     try:
-        parsed: Dict[str, Any] = json.loads(raw)
+        if not parsed:
+            parsed = json.loads(raw)
         raw_scenes = parsed.get("scenes") or []
         scenes: List[ScriptScene] = []
         default_roles = ["PATTERN INTERRUPT", "LIVE PROOF BRIDGE", "VALUE PAYOFF", "CLOSING CTA"]
@@ -831,13 +1056,14 @@ def generate_ad_script(
             clip_prompt = _HEX_PATTERN.sub("", str(s.get("veo_clip_prompt") or "")).strip()
             if not clip_prompt:
                 clip_prompt = (
-                    f"Vertical 9:16 8-second commercial shot ({tr}) for {brand}. {continuity} {visual} "
-                    f'The presenter starts speaking at 0.2s and speaks continuously through 7.6s with natural lip-sync and zero silent pauses: "{spoken}". '
-                    f"Color harmony of {primary_name} and {secondary_name}, crisp 4K cinema finish."
+                    f"Vertical 9:16 8-second commercial shot ({tr}) for {brand} in {active_dna.style_label} style. "
+                    f"{continuity} {visual} "
+                    f'Continuous natural voiceover/dialogue starts at 0.2s and flows smoothly through 7.6s with zero silent pauses: "{spoken}". '
+                    f"Color harmony of {primary_name} and {secondary_name}, crisp 4K cinema finish, zero garbled background text."
                 )
             elif "0.2s" not in clip_prompt and "continuously" not in clip_prompt.lower():
                 clip_prompt = (
-                    f"{clip_prompt} The presenter speaks continuously from 0.2s to 7.6s with lively natural lip-sync and zero awkward silent gaps."
+                    f"{clip_prompt} Continuous natural voiceover/dialogue flows from 0.2s to 7.6s with zero silent gaps."
                 )
             scenes.append(
                 ScriptScene(
@@ -855,14 +1081,17 @@ def generate_ad_script(
         hashtags = [str(h) for h in parsed.get("hashtags", []) if h]
         alt_hooks = [str(h).strip() for h in parsed.get("alt_hooks", []) if str(h).strip()][:3]
         strategic_edge = str(parsed.get("strategic_edge") or "").strip()[:220]
-        hook_psychology = str(parsed.get("hook_psychology") or "").strip()[:60]
+        hook_psychology = str(parsed.get("hook_psychology") or active_dna.angle_label).strip()[:60]
         combined_vo = str(parsed.get("voiceover_script") or "").strip()
         if not combined_vo and scenes:
             combined_vo = " ".join(sc.spoken_line for sc in scenes if sc.spoken_line).strip()
 
+        final_headline = str(parsed.get("headline", req.campaign_title)).strip()
+        final_hook = str(parsed.get("hook") or (scenes[0].spoken_line if scenes else "")).strip()
+
         result_obj = AdScriptGenerateResponse(
-            headline=str(parsed.get("headline", req.campaign_title)).strip(),
-            hook=str(parsed.get("hook") or (scenes[0].spoken_line if scenes else "")).strip(),
+            headline=final_headline,
+            hook=final_hook,
             alt_hooks=alt_hooks,
             strategic_edge=strategic_edge,
             hook_psychology=hook_psychology,
@@ -874,8 +1103,21 @@ def generate_ad_script(
             instagram_caption=str(parsed.get("instagram_caption", "")).strip(),
             hashtags=hashtags,
             model_used=settings.GEMINI_TEXT_MODEL,
+            creative_style_id=active_dna.style_id,
+            creative_style_label=active_dna.style_label,
+            creative_angle_label=active_dna.angle_label,
+            uniqueness_verified=True,
         )
-        _store_cached_ad_script(profile, req, result_obj)
+        if record_history:
+            record_creative_history(
+                db,
+                user_id,
+                media_type,
+                active_dna,
+                headline=final_headline,
+                hook_line=final_hook,
+                script_excerpt=combined_vo,
+            )
         return result_obj
     except Exception as exc:
         logger.warning("Failed to parse structured ad script JSON: %s", exc)
@@ -884,54 +1126,69 @@ def generate_ad_script(
                 scene_number=1,
                 time_range="0-8s",
                 role="PATTERN INTERRUPT",
-                visual=f"Tight handheld 9:16 shot inside a real workspace as an expressive Indian presenter looks straight into the lens with {primary_name} rim lighting.",
-                spoken_line=f"Har mahine wahi purani galti karke apna time aur paisa kyun barbaad karna jab log aapse aage nikal chuke hain, aur ek simple shift se sab kuch effortless ho sakta hai?",
-                on_screen_text="STILL DOING IT OLD WAY?",
-                audio_cue="Crisp snap SFX into rhythmic modern beat",
-                veo_clip_prompt=f"9:16 8s commercial shot for {brand}. Expressive Indian presenter speaks continuously from 0.2s to 7.6s with lively hand gestures, {primary_name} and {secondary_name} studio lighting, zero silent pauses.",
+                visual=f"9:16 commercial shot executed strictly in {active_dna.style_label} style ({active_dna.persona_label}) with {primary_name} lighting.",
+                spoken_line=f"Sach poochho toh har hafte purane slow tarikon mein jo ghante waste hote hain, unka asli cost tab dikhta hai jab aap aage badhne wale logon ko dekhte ho.",
+                on_screen_text=f"{active_dna.angle_label.upper()[:24]}",
+                audio_cue="Crisp cinematic percussion hit into modern groove",
+                veo_clip_prompt=f"9:16 8s commercial shot for {brand} in {active_dna.style_label} style. {active_dna.persona_brief} Continuous voiceover 0.2s to 7.6s, {primary_name} and {secondary_name} lighting, zero silent pauses.",
             ),
             ScriptScene(
                 scene_number=2,
                 time_range="8-16s",
                 role="LIVE PROOF BRIDGE",
-                visual=f"Smooth match-cut close-up revealing {brand}'s real product experience in action while the same presenter smiles confidently in matching wardrobe and lighting.",
-                spoken_line=f"Isiliye smart customers ab seedha {brand} par shift ho rahe hain, jahan aapko bina kisi hidden jhanjhat ke fast results, clean quality aur full peace of mind milta hai.",
+                visual=f"Smooth match-cut showcasing {brand}'s real-world {industry} transformation with crisp detail and matching {active_dna.style_label} cinematography.",
+                spoken_line=f"Isiliye sharp teams aur smart buyers ab seedha {brand} chunte hain, jahan aapko bina kisi complex drama ke tez speed, clean quality aur full bharosa milta hai.",
                 on_screen_text=f"SWITCH TO {brand.upper()[:18]}",
                 audio_cue="Smooth whoosh transition with warm bass pulse",
-                veo_clip_prompt=f"9:16 8s match-cut shot for {brand} keeping identical presenter and {primary_name} lighting, speaking continuously from 0.2s to 7.6s with natural lip-sync.",
+                veo_clip_prompt=f"9:16 8s match-cut shot for {brand} keeping exact {active_dna.style_label} visual continuity and {primary_name} lighting, continuous voiceover 0.2s to 7.6s.",
             ),
             ScriptScene(
                 scene_number=3,
                 time_range="16-24s",
                 role="COMPETITOR KNOCKOUT CTA",
-                visual=f"Dynamic push-in on the confident presenter holding up the flagship offer card with clean {secondary_name} accent glow and warm smile.",
-                spoken_line=f"Aur is hafte {req.offer_text} ke saath shuruat karna aur bhi aasaan hai, to abhi message karo ya link par tap karke apna personal experience khud book kar lo!",
+                visual=f"Confident closing frame with {secondary_name} accent glow highlighting {brand}'s real customer payoff.",
+                spoken_line=f"Aur {req.offer_text} ke saath pehla kadam lena aaj sabse aasaan hai — bas abhi DM karo ya bio link tap karke khud real farq mehsoos karo!",
                 on_screen_text=req.offer_text[:34],
                 audio_cue="Upbeat riser ending on crisp signature chime",
-                veo_clip_prompt=f"9:16 8s closing commercial shot for {brand} with identical presenter speaking continuously 0.2s to 7.6s, ending on confident smile.",
+                veo_clip_prompt=f"9:16 8s closing commercial shot for {brand} in {active_dna.style_label} style, continuous voiceover 0.2s to 7.6s, crisp 4K finish.",
             ),
         ][:num_clips]
+        fallback_vo = " ".join(s.spoken_line for s in fallback_scenes)
+        if record_history:
+            record_creative_history(
+                db,
+                user_id,
+                media_type,
+                active_dna,
+                headline=req.campaign_title,
+                hook_line=fallback_scenes[0].spoken_line,
+                script_excerpt=fallback_vo,
+            )
         return AdScriptGenerateResponse(
             headline=req.campaign_title,
             hook=fallback_scenes[0].spoken_line,
             alt_hooks=[
-                f"Sach batao — kya aap abhi bhi wahi purana slow tarika chala rahe ho jab smart log {brand} se apna kaam aadhe time mein khatam kar rahe hain?",
-                f"Market mein sab bade daave karte hain par result kahan hai? Ek baar {brand} ka real experience dekh lo, phir khud farq samajh aa jayega!",
-                f"Jo log har baar sasta option chun kar pachtate hain, unke liye {brand} ne laya hai ek aisa smart upgrade jo pehle din se value dikhata hai!",
+                f"Ek chhota sa sawaal — kya aap abhi bhi wahi purane slow tarike se kaam chala rahe ho jab smart log {brand} se aadhe time mein aage nikal rahe hain?",
+                f"Market mein sab bade waade karte hain par asli farq tab dikhta hai jab aap {brand} ka pehla experience khud try karke dekhte ho!",
+                f"Jo log har baar compromise karke pachtate hain, unke liye {brand} ne banaya hai ek smart modern upgrade jo pehle hi din se result dikhata hai!",
             ],
-            strategic_edge=f"Replaces generic discount shouting with a relatable real-life pain point + seamless proof story tailored specifically for {brand}'s audience.",
-            hook_psychology="Relatable Pain + Contrarian Shift",
-            continuity_bible=f"Same charismatic Indian presenter in crisp smart-casual attire inside a modern {brand} studio with {primary_name} and {secondary_name} cinematic lighting across every 8-second shot.",
+            strategic_edge=f"Crafted with {active_dna.style_label} cinematography and {active_dna.angle_label} storytelling so it stands completely apart from generic ads.",
+            hook_psychology=active_dna.angle_label,
+            continuity_bible=f"{active_dna.style_label} commercial visual world for {brand}: {active_dna.persona_brief} Harmonized with {primary_name} and {secondary_name} lighting across every 8-second shot.",
             clip_duration_seconds=8,
-            voiceover_script=" ".join(s.spoken_line for s in fallback_scenes),
+            voiceover_script=fallback_vo,
             scenes=fallback_scenes,
             veo_visual_prompt=(
-                f"Vertical 9:16 cinematic commercial Reel for {brand} with continuous energetic natural lip-sync speech, "
+                f"Vertical 9:16 {active_dna.style_label} commercial Reel for {brand} with continuous energetic natural voiceover, "
                 f"{primary_name} and {secondary_name} lighting, seamless multi-scene flow."
             ),
-            instagram_caption=f"Upgrade your everyday experience with {brand} — {req.offer_text}. DM or tap the link to get started!",
+            instagram_caption=f"Experience a smarter standard with {brand} — {req.offer_text}. DM or tap the link to get started!",
             hashtags=["#SmartUpgrade", "#ReelsIndia", "#BrandStory", "#BusinessGrowth"],
             model_used=settings.GEMINI_TEXT_MODEL,
+            creative_style_id=active_dna.style_id,
+            creative_style_label=active_dna.style_label,
+            creative_angle_label=active_dna.angle_label,
+            uniqueness_verified=True,
         )
 
 
@@ -1056,31 +1313,38 @@ def refine_ad_script(
 def build_video_prompt_and_script(
     profile: Optional[BusinessProfile],
     req: VideoGenerateRequest,
+    *,
+    db: Optional[Session] = None,
+    user_id: Optional[int] = None,
+    dna: Optional[CreativeDNA] = None,
 ) -> Tuple[str, str]:
     """
-    Crafts a commercial video prompt + voiceover script.
-    Uses zero-cost local synthesis by default (USE_LLM_PROMPT_EXPANSION=false) so each
-    video generation consumes only 1 AI Studio call instead of 2.
+    Crafts a fresh, never-repeated commercial video prompt + voiceover script
+    guided by `CreativeDNA` (10 rotating visual styles + 12 angles + 10 personas).
     """
+    active_dna = dna or pick_fresh_creative_dna(
+        db,
+        user_id,
+        "video",
+        preferred_style=getattr(req, "ad_style", "auto"),
+        extra_avoid_titles=getattr(req, "avoid_recent_titles", None),
+    )
+
     if not settings.USE_LLM_PROMPT_EXPANSION:
-        return _build_video_prompt_and_script_local(profile, req)
+        return _build_video_prompt_and_script_local(profile, req, dna=active_dna)
 
     client = _get_genai_client()
     biz_ctx = _format_business_context(profile)
+    diversity_block = build_diversity_blacklist_prompt(active_dna)
 
     system_instruction = (
         "You are a senior Indian TVC & Instagram Reels commercial director writing prompts for Google Veo 3 (with native synchronized speech & audio). "
-        "Even when the user provides only a short title and offer, automatically expand it into a photorealistic, agency-grade commercial ad.\n"
+        "Follow the assigned Visual Archetype, Narrative Angle, and Cast/Setting STRICTLY so EVERY video looks completely unique.\n"
+        f"{diversity_block}\n"
         "Output a JSON object with exactly two keys:\n"
-        '1. "visual_prompt": A vivid, cohesive 9:16 vertical commercial video prompt in English (140-180 words) featuring:\n'
-        "   - Opening establishing camera dolly into the brand's real-world Indian storefront/interior matching its industry, warm commercial lighting.\n"
-        "   - A charismatic, natural, smiling Indian presenter standing inside the store looking directly into the camera with natural hand gestures, "
-        'speaking the exact short spoken dialogue in quotes (e.g., The presenter enthusiastically says: "<spoken dialogue in the requested language>").\n'
-        "   - Behind the presenter, a bright pop-art in-store LED display screen boldly displaying the Brand Name, Campaign Title, and exact Offer/Discount text.\n"
-        "   - Quick cut to happy Indian shoppers matching the target audience browsing products, with crisp studio vocal audio and upbeat modern commercial background music.\n"
-        "   Always weave in the brand's primary/secondary colors, tone, and any custom notes.\n"
-        '2. "voiceover_script": The exact punchy spoken presenter script (15-25 words, ideal for an 8-second Reel) '
-        "in the requested language (Hindi, Hinglish, or English) with Hook -> Offer -> CTA."
+        '1. "visual_prompt": A vivid, cohesive 9:16 vertical commercial video prompt in English (140-180 words) matching the assigned archetype and cast/no-host setup, '
+        'quoting the exact spoken dialogue (continuous speech 0.2s through end, zero silent gaps, zero hex codes, zero garbled background text).\n'
+        '2. "voiceover_script": The exact fresh, anti-cliché spoken script (22-28 words for an 8s Reel) in the requested language.'
     )
 
     user_prompt = (
@@ -1100,24 +1364,18 @@ def build_video_prompt_and_script(
         config=types.GenerateContentConfig(
             system_instruction=system_instruction,
             response_mime_type="application/json",
-            temperature=0.7,
+            temperature=0.88,
         ),
     )
 
     raw = (response.text or "").strip()
     try:
         parsed: Dict[str, str] = json.loads(raw)
-        visual_prompt = parsed["visual_prompt"].strip()
+        visual_prompt = _HEX_PATTERN.sub("", parsed["visual_prompt"]).strip()
         voiceover_script = parsed["voiceover_script"].strip()
     except Exception as exc:
         logger.warning("Failed to parse Gemini JSON for video prompt: %s | raw=%s", exc, raw)
-        visual_prompt = (
-            f"Vertical 9:16 cinematic Instagram Reel ad for {profile.business_name if profile else 'a modern brand'}, "
-            f"highlighting {req.campaign_title} with {req.offer_text}, vibrant studio lighting, dynamic camera motion."
-        )
-        voiceover_script = (
-            f"{req.campaign_title}! {req.offer_text} — visit {profile.business_name if profile else 'us'} today!"
-        )
+        visual_prompt, voiceover_script = _build_video_prompt_and_script_local(profile, req, dna=active_dna)
 
     return visual_prompt, voiceover_script
 

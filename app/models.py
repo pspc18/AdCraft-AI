@@ -63,6 +63,11 @@ class User(Base):
         back_populates="user",
         cascade="all, delete-orphan",
     )
+    creative_history = relationship(
+        "CreativeHistory",
+        back_populates="user",
+        cascade="all, delete-orphan",
+    )
 
 
 class BusinessProfile(Base):
@@ -270,3 +275,28 @@ class ScheduledAutoPost(Base):
     created_at = Column(DateTime(timezone=True), default=utc_now, nullable=False)
 
     user = relationship("User", back_populates="scheduled_autoposts")
+
+
+class CreativeHistory(Base):
+    """
+    Persistent per-user Creative Anti-Repetition & Diversity ledger.
+    Stores every script, video, poster, banner, and daily idea ever generated for a user
+    (both Auto-Pilot and manual Studio runs) so no script, hook, visual pattern, persona,
+    or layout archetype is EVER repeated back-to-back or recycled verbatim.
+    """
+    __tablename__ = "creative_history"
+
+    id = Column(Integer, primary_key=True, index=True)
+    user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), index=True, nullable=False)
+    media_type = Column(String(24), index=True, nullable=False)  # "video" | "script" | "poster" | "banner" | "daily_idea"
+    style_id = Column(String(64), default="", nullable=False)
+    angle_id = Column(String(64), default="", nullable=False)
+    persona_id = Column(String(64), default="", nullable=False)
+    headline = Column(String(220), default="", nullable=False)
+    hook_line = Column(String(420), default="", nullable=False)
+    script_excerpt = Column(Text, default="", nullable=False)
+    fingerprint = Column(String(64), index=True, nullable=False)
+    keywords_csv = Column(String(500), default="", nullable=False)
+    created_at = Column(DateTime(timezone=True), default=utc_now, index=True, nullable=False)
+
+    user = relationship("User", back_populates="creative_history")

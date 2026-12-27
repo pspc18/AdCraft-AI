@@ -152,6 +152,8 @@ class BannerGenerateRequest(BaseModel):
     language: Literal["Hindi", "Hinglish", "English"] = "Hinglish"
     aspect_ratio: Literal["9:16", "1:1", "16:9", "4:5"] = "9:16"
     custom_instructions: str = Field(default="", max_length=600)
+    visual_style: str = Field(default="auto", max_length=64)
+    avoid_recent_titles: List[str] = Field(default_factory=list, max_length=20)
 
 
 class VideoGenerateRequest(BaseModel):
@@ -163,6 +165,8 @@ class VideoGenerateRequest(BaseModel):
     generate_audio: bool = True
     custom_instructions: str = Field(default="", max_length=1600)
     scene_prompts: List[str] = Field(default_factory=list, max_length=4)
+    ad_style: str = Field(default="auto", max_length=64)
+    avoid_recent_titles: List[str] = Field(default_factory=list, max_length=20)
 
 
 class VideoJobCreateResponse(BaseModel):
@@ -172,6 +176,9 @@ class VideoJobCreateResponse(BaseModel):
     voiceover_script: str
     model_used: str = ""
     is_demo: bool = False
+    creative_style_id: str = ""
+    creative_style_label: str = ""
+    creative_angle_label: str = ""
     message: str
 
 
@@ -192,8 +199,9 @@ class AdScriptGenerateRequest(BaseModel):
     offer_text: str = Field(..., min_length=2, max_length=200)
     language: Literal["Hindi", "Hinglish", "English"] = "Hinglish"
     duration_seconds: int = Field(default=24, ge=8, le=64)
-    ad_style: Literal["ugc_voiceover", "host_product", "pure_cinematic"] = "ugc_voiceover"
+    ad_style: str = Field(default="auto", max_length=64)
     custom_instructions: str = Field(default="", max_length=1400)
+    avoid_recent_titles: List[str] = Field(default_factory=list, max_length=20)
 
 
 class ScriptScene(BaseModel):
@@ -214,7 +222,7 @@ class RefineAdScriptRequest(BaseModel):
     instagram_caption: str = Field(default="", max_length=1200)
     hashtags: List[str] = Field(default_factory=list)
     language: Literal["Hindi", "Hinglish", "English"] = "Hinglish"
-    ad_style: Literal["ugc_voiceover", "host_product", "pure_cinematic"] = "ugc_voiceover"
+    ad_style: str = Field(default="auto", max_length=64)
     edit_instruction: str = Field(..., min_length=2, max_length=600)
 
 
@@ -232,6 +240,10 @@ class AdScriptGenerateResponse(BaseModel):
     instagram_caption: str
     hashtags: List[str]
     model_used: str
+    creative_style_id: str = ""
+    creative_style_label: str = ""
+    creative_angle_label: str = ""
+    uniqueness_verified: bool = True
 
 
 # --- Instagram Graph API Schemas ---

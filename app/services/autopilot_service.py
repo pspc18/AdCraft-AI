@@ -44,12 +44,14 @@ from app.schemas import (
     VideoGenerateRequest,
 )
 from app.services.fcm_service import notify_user
+from app.services.creative_diversity_service import pick_fresh_creative_dna
 from app.services.gemini_service import (
-    build_banner_prompt,
+    build_banner_prompt_with_dna,
     build_video_prompt_and_script,
     download_veo_video_to_temp,
     generate_ad_script,
     generate_banner_bytes,
+    generate_fresh_autopilot_concept,
     poll_omni_video_job,
     poll_veo_video_operation,
     save_omni_video_to_temp,
@@ -807,28 +809,46 @@ def execute_autopilot_job_by_id(job_id: int) -> None:
                 final_mp4 = existing_media
                 logger.info("[AutoPilot] Reusing existing 24s video %s for job %s", final_mp4.name, job.id)
             else:
-                # Step 1/4: Deep Business Analysis + 24s (3x8s) Commercial Storyboard Script
-                job.error_message = "Step 1/4: AI analyzing business type & writing 24s ad script..."
+                # Step 1/4: Pick guaranteed-fresh CreativeDNA (never-repeated style, angle & persona)
+                # + invent brand-new campaign concept + write 24s (3x8s) commercial storyboard script
+                video_dna = pick_fresh_creative_dna(db, user.id, "video")
+                job.error_message = (
+                    f"Step 1/4: AI crafting fresh '{video_dna.style_label}' ({video_dna.angle_label}) 24s script..."
+                )
                 db.commit()
 
-                video_styles = ["ugc_voiceover", "presenter_product", "pure_cinematic"]
-                chosen_style = video_styles[(cfg_row.video_run_index or 0) % len(video_styles)]
                 biz_name = profile.business_name if profile else "Your Brand"
                 biz_cat = profile.industry_category if profile else "Business"
+
+                fresh_title, fresh_offer, fresh_dir = generate_fresh_autopilot_concept(
+                    profile, "video", video_dna, language=lang
+                )
+                job.campaign_title = fresh_title[:155]
+                job.offer_text = fresh_offer[:195]
+                db.commit()
 
                 script_req = AdScriptGenerateRequest(
                     campaign_title=job.campaign_title,
                     offer_text=job.offer_text or job.campaign_title,
                     language=lang,
                     duration_seconds=24,
-                    video_style=chosen_style,  # type: ignore[arg-type]
+                    ad_style=video_dna.style_id,
                     custom_instructions=(
                         f"Create an agency-grade 24-second (3x8s linked scenes) commercial Instagram Reel "
-                        f"specifically researched for {biz_name} in the {biz_cat} industry. "
-                        "Make every scene flow seamlessly with continuous voiceover & strong brand CTA."
+                        f"for {biz_name} ({biz_cat}) strictly in '{video_dna.style_label}' style with the "
+                        f"'{video_dna.angle_label}' angle. Creative direction: {fresh_dir}. "
+                        "Ensure continuous 7s+ spoken flow per scene, distinct visual world, zero recycled scripts."
                     ),
                 )
-                script_res = generate_ad_script(profile, script_req)
+                script_res = generate_ad_script(
+                    profile,
+                    script_req,
+                    db=db,
+                    user_id=user.id,
+                    dna=video_dna,
+                    media_type="video",
+                    record_history=True,
+                )
                 if script_res.headline:
                     job.campaign_title = script_res.headline[:155]
                 if script_res.instagram_caption:
@@ -850,7 +870,11 @@ def execute_autopilot_job_by_id(job_id: int) -> None:
                             aspect_ratio="9:16",
                             duration_seconds=8,
                             generate_audio=True,
+                            ad_style=video_dna.style_id,
                         ),
+                        db=db,
+                        user_id=user.id,
+                        dna=video_dna,
                     )
                     scene_prompts.append(fallback_vp)
 
@@ -948,7 +972,10 @@ def execute_autopilot_job_by_id(job_id: int) -> None:
                 final_png = existing_media
                 logger.info("[AutoPilot] Reusing existing image %s for job %s", final_png.name, job.id)
             else:
-                job.error_message = f"Step 1/3: AI analyzing {profile.industry_category if profile else 'business'} & crafting detailed {job.media_type} prompt..."
+                img_dna = pick_fresh_creative_dna(db, user.id, job.media_type)
+                job.error_message = (
+                    f"Step 1/3: AI crafting fresh '{img_dna.style_label}' ({img_dna.angle_label}) {job.media_type} concept..."
+                )
                 db.commit()
 
                 target_ratio = (
@@ -961,7 +988,14 @@ def execute_autopilot_job_by_id(job_id: int) -> None:
                 biz_aud = profile.target_audience if profile else "Customers"
                 biz_tone = profile.brand_tone if profile else "Luxury Modern"
 
-                # Enrich caption + creative direction via AI business analysis
+                fresh_title, fresh_offer, fresh_dir = generate_fresh_autopilot_concept(
+                    profile, job.media_type, img_dna, language=lang
+                )
+                job.campaign_title = fresh_title[:155]
+                job.offer_text = fresh_offer[:195]
+                db.commit()
+
+                # Craft an original Instagram caption aligned with the fresh concept (without double-recording history)
                 try:
                     brief_res = generate_ad_script(
                         profile,
@@ -971,13 +1005,16 @@ def execute_autopilot_job_by_id(job_id: int) -> None:
                             language=lang,
                             duration_seconds=8,
                             custom_instructions=(
-                                f"Craft a competitor-beating high-converting {job.media_type} campaign angle, "
-                                f"punchy headline & Instagram caption specifically for {biz_name} ({biz_cat})."
+                                f"Craft a sharp Instagram caption & hashtags for this {job.media_type} campaign: "
+                                f"{fresh_title} — {fresh_offer}. Angle: {img_dna.angle_label}. {fresh_dir}"
                             ),
                         ),
+                        db=db,
+                        user_id=user.id,
+                        dna=img_dna,
+                        media_type=job.media_type,
+                        record_history=False,
                     )
-                    if brief_res.headline:
-                        job.campaign_title = brief_res.headline[:155]
                     if brief_res.instagram_caption:
                         tags_str = " ".join(brief_res.hashtags[:8])
                         job.caption = f"{brief_res.instagram_caption}\n\n{tags_str}".strip()
@@ -989,14 +1026,25 @@ def execute_autopilot_job_by_id(job_id: int) -> None:
                     offer_text=job.offer_text or job.campaign_title,
                     language=lang,
                     aspect_ratio=target_ratio,
+                    visual_style=img_dna.style_id,
                     custom_instructions=(
                         f"Deeply understand {biz_name} in the {biz_cat} industry targeting {biz_aud} with a {biz_tone} brand identity. "
-                        f"Create a hyper-detailed, luxury agency-grade commercial {job.media_type} with realistic studio lighting, "
-                        f"crisp typography, strong value proposition, and clean single contact footer."
+                        f"Creative Direction: {fresh_dir}. Execute strictly in '{img_dna.style_label}' visual style using "
+                        f"'{img_dna.angle_label}' messaging, crisp zero-typo typography, and clean single contact footer."
                     ),
                 )
-                prompt = build_banner_prompt(profile, banner_req)
-                job.error_message = f"Step 2/3: Generating detailed 4K {job.media_type}..."
+                prompt, _, final_headline = build_banner_prompt_with_dna(
+                    profile,
+                    banner_req,
+                    db=db,
+                    user_id=user.id,
+                    dna=img_dna,
+                    media_type=job.media_type,
+                    record_history=True,
+                )
+                if final_headline:
+                    job.campaign_title = final_headline[:155]
+                job.error_message = f"Step 2/3: Rendering 4K '{img_dna.style_label}' {job.media_type}..."
                 db.commit()
 
                 img_bytes, _ = generate_banner_bytes(prompt=prompt, aspect_ratio=banner_req.aspect_ratio)

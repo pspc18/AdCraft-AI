@@ -237,7 +237,7 @@ def ai_daily_poster_ideas(
         store_address=payload.store_address or (profile.store_address if profile else ""),
     )
     try:
-        res = generate_daily_poster_ideas(current_user.id, enriched)
+        res = generate_daily_poster_ideas(current_user.id, enriched, db=db)
         # Log once per date_key in Workflow Notification Logs
         date_marker = f'"date_key": "{enriched.date_key}"'
         already_logged = (
