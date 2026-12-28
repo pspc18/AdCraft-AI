@@ -610,4 +610,6 @@ class AiCategorySuggestionsResponse(BaseModel):
     primary_niche: str = ""
     best_parent_category: str = "General Business"
     suggestions: List[AiCategorySuggestionItem] = Field(default_factory=list)
+    relevant_sectors: List[str] = Field(default_factory=list)
+    business_models: List[str] = Field(default_factory=list)
     cached: bool = False

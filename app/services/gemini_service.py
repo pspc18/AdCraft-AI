@@ -2195,12 +2195,14 @@ def generate_ai_category_suggestions(
     req: AiCategorySuggestionsRequest,
 ) -> AiCategorySuggestionsResponse:
     """
-    Analyzes Business Name + Brief Description and returns 8-10 ultra-specific,
-    compact business niches/specializations tailored to ANY infinite business type.
+    Analyzes Business Name + Brief Description and returns:
+    - 8-10 ultra-specific Business Type / Niche labels
+    - 8 business-relevant Sectors / Sub-Verticals (zero unrelated industries!)
+    - 1-3 matched Business Models (B2B, B2C, SaaS, Local Store, D2C, etc.)
     """
     biz = req.business_name.strip()
     desc = (req.business_description or "").strip()
-    cache_key = _make_cache_key("ai_cats_v1", biz, desc)
+    cache_key = _make_cache_key("ai_cats_v2", biz, desc)
     now = time.time()
     with _CACHE_LOCK:
         cached = _CATEGORY_SUGGEST_CACHE.get(cache_key)
@@ -2210,21 +2212,22 @@ def generate_ai_category_suggestions(
     client = _get_genai_client()
     parents_csv = ", ".join(STANDARD_PARENT_CATEGORIES)
     system_instruction = (
-        "You are an expert business classification & positioning strategist.\n"
-        "Analyze the user's Business Name and Brief Overview and suggest 8 to 10 crisp, accurate, "
-        "highly specific Business Type / Niche labels tailored directly to their business.\n"
+        "You are an expert business classification, vertical segmentation & ad-positioning strategist.\n"
+        "Analyze the user's Business Name and Brief Overview carefully.\n"
         "RULES:\n"
-        "1. Every `label` MUST be short and scannable (2 to 4 words max, e.g. 'School & College ERP', 'Healthcare Clinic Software', 'B2B SaaS Solutions', 'Custom Mobile Apps').\n"
-        "2. First suggestion MUST be the single best overall niche for the whole business (`is_best_match: true`).\n"
-        "3. Remaining 7-9 suggestions should cover specific sub-niches, verticals, or positioning angles mentioned or strongly implied by the business name & description.\n"
-        "4. `short_tag` should be a 1-word micro tag (e.g. 'Top Match', 'B2B', 'EdTech', 'HealthTech', 'Services', 'Retail', 'Local').\n"
-        f"5. `parent_category` and `best_parent_category` MUST be chosen from this exact list: {parents_csv}.\n"
-        "6. Output STRICT JSON with keys: `primary_niche`, `best_parent_category`, `suggestions` (list of objects with `label`, `short_tag`, `parent_category`, `is_best_match`)."
+        "1. `suggestions`: array of 8 objects, EACH with keys `label` (2-4 words, e.g. 'School & College ERP'), `short_tag` (1 word like 'Top Match', 'EdTech', 'HealthTech', 'B2B', 'SaaS'), `parent_category` (from the allowed list), and `is_best_match` (true ONLY on first item).\n"
+        "2. `relevant_sectors`: array of 8 concise string labels for client verticals / sub-sectors 100% SPECIFIC to THIS business "
+        "(e.g. for an ERP software company: ['Schools & Colleges', 'Clinics & Hospitals', 'Libraries & Institutes', 'Coaching Centers', 'SMEs & Enterprises', 'Cloud & Mobile Apps', 'Billing & Accounting', 'Campus Automation']; "
+        "for a Dental Clinic: ['General Dentistry', 'Braces & Aligners', 'Dental Implants', 'Cosmetic Smile Care', 'Kids Dentistry', 'Painless Root Canal', 'Emergency Dental', 'Preventive Checkups']). "
+        "NEVER include unrelated industries!\n"
+        "3. `business_models`: array of 1 to 3 matching strings from ['B2B', 'B2C', 'SaaS / Software', 'Service Agency', 'Local Store', 'Online / D2C', 'Institutional', 'Wholesale / Bulk'].\n"
+        f"4. `parent_category` and `best_parent_category` MUST be chosen from this exact list: {parents_csv}.\n"
+        '5. Output STRICT JSON matching: {"primary_niche": "...", "best_parent_category": "...", "suggestions": [{"label": "...", "short_tag": "...", "parent_category": "...", "is_best_match": true}], "relevant_sectors": ["..."], "business_models": ["..."]}.'
     )
     user_prompt = (
         f"Business Name: {biz}\n"
         f"Brief Description: {desc or 'Not provided — infer smartly from Business Name'}\n"
-        "Generate 8 to 10 crisp, tailored business type / niche pills."
+        "Generate tailored niches, business-specific target sectors/verticals, and matched business models."
     )
 
     response = client.models.generate_content(
@@ -2233,7 +2236,7 @@ def generate_ai_category_suggestions(
         config=types.GenerateContentConfig(
             system_instruction=system_instruction,
             response_mime_type="application/json",
-            temperature=0.45,
+            temperature=0.4,
         ),
     )
 
@@ -2246,24 +2249,54 @@ def generate_ai_category_suggestions(
     items: List[AiCategorySuggestionItem] = []
     seen = set()
     for idx, entry in enumerate(raw_items):
-        if not isinstance(entry, dict):
+        if isinstance(entry, str):
+            label = entry.strip()[:56]
+            parent = best_parent
+            short_tag = "Top Match" if idx == 0 else ""
+            is_best = idx == 0
+        elif isinstance(entry, dict):
+            label = str(entry.get("label") or entry.get("name") or "").strip()[:56]
+            parent = str(entry.get("parent_category") or best_parent).strip()
+            short_tag = str(entry.get("short_tag") or ("Top Match" if idx == 0 else "")).strip()[:18]
+            is_best = bool(entry.get("is_best_match")) or (idx == 0)
+        else:
             continue
-        label = str(entry.get("label") or "").strip()[:56]
         if not label or label.lower() in seen:
             continue
         seen.add(label.lower())
-        parent = str(entry.get("parent_category") or best_parent).strip()
         if parent not in STANDARD_PARENT_CATEGORIES:
             parent = best_parent
         items.append(
             AiCategorySuggestionItem(
                 label=label,
-                short_tag=str(entry.get("short_tag") or ("Best Fit" if idx == 0 else "")).strip()[:18],
+                short_tag=short_tag,
                 parent_category=parent,
-                is_best_match=bool(entry.get("is_best_match")) or (idx == 0),
+                is_best_match=is_best,
             )
         )
         if len(items) >= 10:
+            break
+
+    raw_sectors = parsed.get("relevant_sectors") or []
+    clean_sectors: List[str] = []
+    seen_sec = set()
+    for s in raw_sectors:
+        st = str(s or "").strip()[:48]
+        if st and st.lower() not in seen_sec:
+            seen_sec.add(st.lower())
+            clean_sectors.append(st)
+        if len(clean_sectors) >= 10:
+            break
+
+    raw_models = parsed.get("business_models") or []
+    clean_models: List[str] = []
+    seen_m = set()
+    for m in raw_models:
+        mt = str(m or "").strip()[:30]
+        if mt and mt.lower() not in seen_m:
+            seen_m.add(mt.lower())
+            clean_models.append(mt)
+        if len(clean_models) >= 4:
             break
 
     primary_niche = str(parsed.get("primary_niche") or (items[0].label if items else best_parent)).strip()[:80]
@@ -2271,6 +2304,8 @@ def generate_ai_category_suggestions(
         primary_niche=primary_niche,
         best_parent_category=best_parent,
         suggestions=items,
+        relevant_sectors=clean_sectors,
+        business_models=clean_models,
         cached=False,
     )
     with _CACHE_LOCK:
