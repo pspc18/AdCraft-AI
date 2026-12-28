@@ -17,6 +17,8 @@ from app.models import BusinessProfile
 from app.schemas import (
     AdScriptGenerateRequest,
     AdScriptGenerateResponse,
+    AiBusinessBriefRequest,
+    AiBusinessBriefResponse,
     BannerGenerateRequest,
     DailyPosterIdeaItem,
     DailyPosterIdeasRequest,
@@ -343,25 +345,187 @@ def _unique_models(candidates: List[str]) -> List[str]:
     return ordered
 
 
-def _format_business_context(profile: Optional[BusinessProfile]) -> str:
+def _parse_products_list(profile: Optional[BusinessProfile]) -> List[str]:
+    """
+    Parses the user's saved `products_services` catalog (supports comma-separated,
+    newline-separated, pipe-separated, or JSON array strings) into clean distinct items.
+    """
+    if profile is None:
+        return []
+    raw = (getattr(profile, "products_services", "") or "").strip()
+    if not raw:
+        return []
+    items: List[str] = []
+    if raw.startswith("["):
+        try:
+            parsed = json.loads(raw)
+            if isinstance(parsed, list):
+                items = [str(x).strip() for x in parsed if str(x).strip()]
+        except Exception:
+            items = []
+    if not items:
+        for chunk in re.split(r"[\n,|;]+", raw):
+            c = chunk.strip().lstrip("•-* ").strip()
+            if c and len(c) >= 2:
+                items.append(c)
+    seen = set()
+    unique: List[str] = []
+    for it in items:
+        low = it.lower()
+        if low not in seen:
+            seen.add(low)
+            unique.append(it[:90])
+    return unique[:25]
+
+
+def _pick_spotlight_product_for_run(
+    profile: Optional[BusinessProfile],
+    dna: Optional[CreativeDNA],
+) -> Optional[str]:
+    """
+    When a business sells multiple products/services (e.g. College ERP, School ERP,
+    Library Management, Clinic Management), automatically rotates to a product that
+    was NOT spotlighted in recent headlines/hooks so EVERY offering gets fresh ads!
+    """
+    catalog = _parse_products_list(profile)
+    if not catalog:
+        return None
+    if len(catalog) == 1:
+        return catalog[0]
+    recent_blob = " ".join(
+        (dna.recent_headlines if dna else []) + (dna.recent_hooks if dna else [])
+    ).lower()
+    unseen = [p for p in catalog if p.lower() not in recent_blob]
+    if unseen:
+        return unseen[(dna.history_count if dna else 0) % len(unseen)]
+    return catalog[(dna.history_count if dna else 0) % len(catalog)]
+
+
+def _format_rich_agency_brief(
+    profile: Optional[BusinessProfile],
+    *,
+    spotlight_product: Optional[str] = None,
+) -> str:
+    """
+    Builds a comprehensive, zero-hex Agency Creative Brief from the user's full
+    BusinessProfile so Gemini understands ANY of infinite business types deeply
+    (products/services catalog, customer pain points, USPs, pricing/offers, trust proof,
+    service area, ideal buyers, and preferred CTA).
+    """
     if profile is None:
         return (
             "Brand Name: Local Business\n"
-            "Industry: Retail / Services\n"
-            "Brand Colors: #4F46E5 & #D97706\n"
-            "Target Audience: General Consumers\n"
+            "Business Type / Industry: Retail / Services\n"
+            "Target Buyers: General Consumers\n"
             "Brand Tone: Energetic\n"
         )
-    return (
-        f"Brand Name: {profile.business_name}\n"
-        f"Tagline: {profile.tagline or 'N/A'}\n"
-        f"Industry: {profile.industry_category}\n"
-        f"Primary Color: {profile.primary_color}, Secondary Color: {profile.secondary_color}\n"
-        f"Target Audience: {profile.target_audience}\n"
-        f"Brand Tone: {profile.brand_tone}\n"
-        f"Store Address/City: {profile.store_address or 'India'}\n"
-        f"WhatsApp/Contact: {profile.whatsapp_number or 'N/A'}\n"
-        f"Instagram/Website: {profile.instagram_or_website or 'N/A'}\n"
+    primary_name = _hex_to_color_name(profile.primary_color, "royal violet")
+    secondary_name = _hex_to_color_name(profile.secondary_color, "luminous cyan")
+    products = _parse_products_list(profile)
+    desc = (getattr(profile, "business_description", "") or "").strip()
+    usps = (getattr(profile, "usp_highlights", "") or "").strip()
+    pains = (getattr(profile, "customer_pain_points", "") or "").strip()
+    pricing = (getattr(profile, "price_or_offer_range", "") or "").strip()
+    area = (getattr(profile, "service_area", "") or "").strip()
+    cta = (getattr(profile, "preferred_cta", "") or "").strip()
+    proof = (getattr(profile, "trust_proof", "") or "").strip()
+
+    lines = [
+        f"Brand Name: {profile.business_name}",
+        f"Exact Business Type / Niche: {profile.industry_category}",
+        f"Tagline / Brand Pitch: {profile.tagline or 'N/A'}",
+    ]
+    if desc:
+        lines.append(f"What This Business Does (Overview): {desc}")
+    if products:
+        lines.append(f"Complete Products & Services Catalog: {', '.join(products)}")
+    if spotlight_product:
+        lines.append(
+            f"PRIORITY SPOTLIGHT PRODUCT / SERVICE FOR THIS CREATIVE (FOCUS SPECIFICALLY ON THIS!): {spotlight_product}"
+        )
+    if pains:
+        lines.append(f"Exact Customer Pain Points Solved (Use for sharp opening hooks!): {pains}")
+    if usps:
+        lines.append(f"Key USPs / Competitive Advantages: {usps}")
+    if pricing:
+        lines.append(f"Pricing Positioning / Signature Offers: {pricing}")
+    if proof:
+        lines.append(f"Trust Proof / Credibility & Milestones: {proof}")
+    lines.append(f"Ideal Target Buyers: {profile.target_audience}")
+    if area or profile.store_address:
+        lines.append(f"Service Area / Market Location: {area or profile.store_address}")
+    if cta:
+        lines.append(f"Preferred Call-To-Action (CTA): {cta}")
+    lines.append(f"Brand Tone: {profile.brand_tone} | Color Mood: {primary_name} & {secondary_name}")
+    if profile.whatsapp_number:
+        lines.append(f"WhatsApp / Phone: {profile.whatsapp_number}")
+    if profile.instagram_or_website:
+        lines.append(f"Website / Social Handle: {profile.instagram_or_website}")
+    return "\n".join(lines) + "\n"
+
+
+def _format_business_context(profile: Optional[BusinessProfile]) -> str:
+    return _format_rich_agency_brief(profile)
+
+
+def generate_ai_business_brief(req: AiBusinessBriefRequest) -> AiBusinessBriefResponse:
+    """
+    Universal Agency Brand Strategist supporting INFINITE business types:
+    Given a business name, ANY custom business niche, and rough product/service keywords,
+    synthesizes a sharp, structured marketing brief (tagline, overview, structured product
+    catalog, USPs, customer pain points, target buyers, pricing/offer hook, CTA, trust proof).
+    """
+    client = _get_genai_client()
+    system_instruction = (
+        "You are an elite Chief Marketing Strategist onboarding a client from ANY industry in the world "
+        "(B2B SaaS/ERP, local retail, clinics, coaching, real estate, manufacturing, agencies, salons, food, "
+        "solar, finance, or any custom niche). Based on their business name, exact niche, and products/services, "
+        "produce a razor-sharp, domain-authentic advertising brief that will power high-converting AI Videos, "
+        "Posters, Banners, and Instagram Carousels.\n\n"
+        "Return strict JSON with EXACT keys:\n"
+        '- "tagline": Crisp memorable 4-8 word brand pitch (ZERO clichés like "Zero Friction" or "Next-Gen")\n'
+        '- "business_description": Clear 2-sentence overview of what the company builds/sells and who benefits\n'
+        '- "products_services": Array of 4-8 concrete specific products or services this business offers '
+        "(KEEP every product the user already mentioned and add realistic complementary ones if fewer than 4)\n"
+        '- "usp_highlights": Comma-separated 3-4 concrete competitive strengths (e.g., "48-Hour Setup, 24/7 Local Support, Cloud + Mobile App, Zero Hidden Fees")\n'
+        '- "customer_pain_points": Comma-separated 3-4 specific daily headaches their buyers suffer without them (goldmine for ad hooks!)\n'
+        '- "target_audience": Exact buyer personas (e.g., "School Principals, College Trustees, Clinic Doctors & Library Owners")\n'
+        '- "price_or_offer_range": High-CTR lead/offer hook suited to this niche (e.g., "Book Free Live Demo • Transparent Affordable Plans")\n'
+        '- "preferred_cta": Crisp 2-4 word best CTA for this niche (e.g., "Book Free Demo", "WhatsApp for Quote", "Visit Store Today")\n'
+        '- "trust_proof_suggestion": Realistic credibility template they can customize (e.g., "Trusted by 100+ Clients • Dedicated Local Support")'
+    )
+    user_prompt = (
+        f"Business Name: {req.business_name.strip()}\n"
+        f"Exact Business Type / Niche: {req.industry_category.strip()}\n"
+        f"Products / Services Mentioned by User: {req.products_services.strip() or 'Not specified yet — infer best core offerings for this niche'}\n"
+        f"Existing Description: {req.business_description.strip() or 'N/A'}\n"
+        f"Preferred Ad Language Vibe: {req.language or 'English'}\n"
+    )
+    resp = client.models.generate_content(
+        model=settings.GEMINI_TEXT_MODEL,
+        contents=user_prompt,
+        config=types.GenerateContentConfig(
+            system_instruction=system_instruction,
+            response_mime_type="application/json",
+            temperature=0.72,
+        ),
+    )
+    parsed = json.loads((resp.text or "").strip())
+    prods = [
+        str(p).strip()[:80]
+        for p in (parsed.get("products_services") or [])
+        if str(p).strip()
+    ][:10]
+    return AiBusinessBriefResponse(
+        tagline=_strip_hex_and_meta(str(parsed.get("tagline") or ""))[:180],
+        business_description=_strip_hex_and_meta(str(parsed.get("business_description") or ""))[:900],
+        products_services=prods,
+        usp_highlights=_strip_hex_and_meta(str(parsed.get("usp_highlights") or ""))[:600],
+        customer_pain_points=_strip_hex_and_meta(str(parsed.get("customer_pain_points") or ""))[:600],
+        target_audience=_strip_hex_and_meta(str(parsed.get("target_audience") or ""))[:210],
+        price_or_offer_range=_strip_hex_and_meta(str(parsed.get("price_or_offer_range") or ""))[:220],
+        preferred_cta=_strip_hex_and_meta(str(parsed.get("preferred_cta") or "Contact Us Today"))[:100],
+        trust_proof_suggestion=_strip_hex_and_meta(str(parsed.get("trust_proof_suggestion") or ""))[:240],
     )
 
 
@@ -437,6 +601,7 @@ def generate_daily_poster_ideas(
     user_id: int,
     req: DailyPosterIdeasRequest,
     db: Optional[Session] = None,
+    profile: Optional[BusinessProfile] = None,
 ) -> DailyPosterIdeasResponse:
     """
     Uses lightweight `gemini-3.5-flash-lite` to generate 3 fresh, date-aware AI
@@ -494,8 +659,18 @@ def generate_daily_poster_ideas(
         "winning offer, and single CTA. NEVER start with 'Design a poster' or 'Create a banner', "
         "NEVER include hex color codes (#...), and NEVER include phone numbers."
     )
+    rich_brief = _format_rich_agency_brief(profile) if profile is not None else ""
+    products_list = _parse_products_list(profile)
+    multi_product_note = (
+        f"MULTI-PRODUCT RULE: This brand sells multiple offerings ({', '.join(products_list[:8])}). "
+        "Promote a DIFFERENT concrete product/service in each of the 3 ideas so the brand gets diverse daily ads!\n"
+        if len(products_list) >= 2
+        else ""
+    )
     user_prompt = (
         f"Today's Date: {date_key}\n"
+        f"{rich_brief}"
+        f"{multi_product_note}"
         f"Business Name: {req.business_name or 'Local Business'}\n"
         f"Industry Niche: {req.industry_category or 'General Business'}\n"
         f"Tagline / Core Positioning: {req.tagline or 'N/A'}\n"
@@ -563,9 +738,8 @@ def generate_fresh_autopilot_concept(
     brand = profile.business_name if profile and profile.business_name else "Your Brand"
     industry = profile.industry_category if profile and profile.industry_category else "Business"
     tagline = profile.tagline if profile and profile.tagline else ""
-    audience = profile.target_audience if profile and profile.target_audience else "Customers"
-    tone = profile.brand_tone if profile and profile.brand_tone else "Modern"
-    city = profile.store_address if profile and profile.store_address else "India"
+    spotlight_product = _pick_spotlight_product_for_run(profile, dna)
+    rich_brief = _format_rich_agency_brief(profile, spotlight_product=spotlight_product)
 
     try:
         client = _get_genai_client()
@@ -573,19 +747,16 @@ def generate_fresh_autopilot_concept(
         system_instruction = (
             "You are a Creative Strategist inventing ONE completely fresh, high-converting marketing campaign "
             f"concept for an upcoming automated {media_type.upper()} ad.\n"
-            f"{blacklist_block}\n\n"
+            f"{blacklist_block}\n"
+            "CRITICAL: Ground the campaign in the client's ACTUAL specific product/service (especially the PRIORITY SPOTLIGHT PRODUCT if listed), "
+            "their real customer pain points, USPs, trust proof, and preferred CTA — NEVER write generic fluff!\n\n"
             "Return JSON with EXACT keys:\n"
-            '- "campaign_title": Fresh 3-6 word creative campaign headline (NEVER generic like "Weekend Special" or "Why Smart Buyers Choose...", ZERO banned clichés)\n'
-            '- "offer_text": Concrete, high-value industry-relevant hook or call-to-action (4-9 words)\n'
-            '- "creative_direction": Crisp 1-2 sentence visual & storytelling direction specifically matching the assigned Visual Archetype and Narrative Angle.'
+            '- "campaign_title": Fresh 3-6 word creative campaign headline naming or highlighting the concrete product/outcome (ZERO banned clichés)\n'
+            '- "offer_text": Concrete, high-value offer or CTA tailored to this product & business (4-9 words)\n'
+            '- "creative_direction": Crisp 1-2 sentence visual & storytelling direction specifically matching the assigned Visual Archetype, Narrative Angle, and real product/industry context.'
         )
         user_prompt = (
-            f"Brand: {brand}\n"
-            f"Industry: {industry}\n"
-            f"Tagline: {tagline or 'N/A'}\n"
-            f"Target Audience: {audience}\n"
-            f"Brand Tone: {tone}\n"
-            f"City/Market: {city}\n"
+            f"{rich_brief}\n"
             f"Language Vibe: {language}\n"
             f"Media Format: {media_type}\n"
         )
@@ -705,13 +876,9 @@ def build_banner_prompt_with_dna(
             "the ASSIGNED ART STYLE (exact background tone — light vs dark vs color-block, exact hero subject, camera angle, "
             "lighting setup, generous negative space for typography — ZERO hex codes and ZERO text strings inside this field)."
         )
+        rich_brief = _format_rich_agency_brief(profile)
         base_user_prompt = (
-            f"Brand Name: {brand}\n"
-            f"Industry: {industry}\n"
-            f"Tagline: {tagline or 'N/A'}\n"
-            f"Brand Tone: {tone}\n"
-            f"Target Audience: {audience}\n"
-            f"Brand Color Mood: {primary_name} and {secondary_name}\n"
+            f"=== COMPLETE CLIENT AGENCY BRIEF ===\n{rich_brief}\n"
             f"Aspect Ratio: {req.aspect_ratio}\n"
             f"Target Language Vibe: {req.language}\n"
             f"User Request / Prompt: {raw_brief or f'{raw_title} - {raw_offer}'}\n"
@@ -996,14 +1163,9 @@ def generate_ad_script(
         '- "hashtags": Array of 6-8 targeted niche hashtags starting with #'
     )
 
+    rich_brief = _format_rich_agency_brief(profile)
     base_user_prompt = (
-        f"Brand Name: {brand}\n"
-        f"Industry Niche: {industry}\n"
-        f"Tagline / Core Value: {tagline}\n"
-        f"Brand Color Mood: {primary_name} and {secondary_name}\n"
-        f"Brand Tone: {tone}\n"
-        f"Target Audience: {audience}\n"
-        f"Location/Market: {city}\n"
+        f"=== COMPLETE CLIENT AGENCY BRIEF ===\n{rich_brief}\n"
         f"Assigned Director Style: {active_dna.style_label}\n"
         f"Assigned Narrative Angle: {active_dna.angle_label}\n"
         f"Assigned Cast / Visual Setup: {active_dna.persona_label}\n"
@@ -1011,7 +1173,7 @@ def generate_ad_script(
         f"Key Offer / Benefit to weave in naturally: {req.offer_text}\n"
         f"Target Spoken Language: {req.language}\n"
         f"Required Structure: EXACTLY {num_clips} continuous 8-second clips ({total_duration}s total), EACH clip with 23-28 spoken words (~7.2s continuous voiceover)\n"
-        f"User Prompt / Idea: {_strip_hex_and_meta(req.custom_instructions) or 'Craft a completely fresh, unforgettable commercial script tailored specifically to this business category and assigned archetype.'}\n"
+        f"User Prompt / Idea: {_strip_hex_and_meta(req.custom_instructions) or 'Craft a completely fresh, unforgettable commercial script grounded in this client’s exact products, customer pain points, USPs & preferred CTA.'}\n"
     )
 
     raw = ""

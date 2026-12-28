@@ -75,11 +75,19 @@ class AuthResponse(BaseModel):
 
 class BusinessProfileIn(BaseModel):
     business_name: str = Field(..., min_length=2, max_length=150)
-    industry_category: str = Field(..., min_length=2, max_length=80)
+    industry_category: str = Field(..., min_length=2, max_length=120)
     tagline: str = Field(default="", max_length=200)
+    business_description: str = Field(default="", max_length=1200)
+    products_services: str = Field(default="", max_length=1500)
+    usp_highlights: str = Field(default="", max_length=800)
+    customer_pain_points: str = Field(default="", max_length=800)
+    price_or_offer_range: str = Field(default="", max_length=240)
+    service_area: str = Field(default="", max_length=140)
+    preferred_cta: str = Field(default="", max_length=120)
+    trust_proof: str = Field(default="", max_length=260)
     primary_color: str = Field(default="#6366F1", max_length=20)
     secondary_color: str = Field(default="#F59E0B", max_length=20)
-    target_audience: str = Field(default="Youth", max_length=120)
+    target_audience: str = Field(default="Customers", max_length=220)
     default_language: Literal["Hindi", "Hinglish", "English"] = "Hinglish"
     brand_tone: Literal["Energetic", "Luxury", "Friendly", "Festive"] = "Energetic"
     store_address: str = Field(default="", max_length=250)
@@ -118,6 +126,26 @@ class OfferSuggestionsRequest(BaseModel):
 class OfferSuggestionsResponse(BaseModel):
     suggestions: List[OfferSuggestionItem]
     cached: bool = False
+
+
+class AiBusinessBriefRequest(BaseModel):
+    business_name: str = Field(..., min_length=1, max_length=150)
+    industry_category: str = Field(..., min_length=2, max_length=120)
+    products_services: str = Field(default="", max_length=1200)
+    business_description: str = Field(default="", max_length=1000)
+    language: str = Field(default="English", max_length=30)
+
+
+class AiBusinessBriefResponse(BaseModel):
+    tagline: str = ""
+    business_description: str = ""
+    products_services: List[str] = Field(default_factory=list)
+    usp_highlights: str = ""
+    customer_pain_points: str = ""
+    target_audience: str = ""
+    price_or_offer_range: str = ""
+    preferred_cta: str = ""
+    trust_proof_suggestion: str = ""
 
 
 class DailyPosterIdeaItem(BaseModel):

@@ -76,10 +76,20 @@ class BusinessProfile(Base):
     id = Column(Integer, primary_key=True, index=True)
     user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), unique=True, nullable=False)
 
-    # Step 1: Basic Identity
+    # Step 1: Basic Identity (supports ANY infinite business niche!)
     business_name = Column(String(150), nullable=False)
-    industry_category = Column(String(80), nullable=False)
+    industry_category = Column(String(120), nullable=False)
     tagline = Column(String(200), default="", nullable=False)
+    business_description = Column(Text, default="", nullable=False)
+
+    # Rich Agency Brief for AI Video, Poster, Banner & Auto-Pilot Engine
+    products_services = Column(Text, default="", nullable=False)
+    usp_highlights = Column(Text, default="", nullable=False)
+    customer_pain_points = Column(Text, default="", nullable=False)
+    price_or_offer_range = Column(String(240), default="", nullable=False)
+    service_area = Column(String(140), default="", nullable=False)
+    preferred_cta = Column(String(120), default="", nullable=False)
+    trust_proof = Column(String(260), default="", nullable=False)
 
     # Step 2: Visual Branding
     primary_color = Column(String(20), default="#6366F1", nullable=False)
@@ -87,7 +97,7 @@ class BusinessProfile(Base):
     logo_path = Column(String(300), nullable=True)
 
     # Step 3: Marketing Context
-    target_audience = Column(String(120), default="Youth", nullable=False)
+    target_audience = Column(String(220), default="Customers", nullable=False)
     default_language = Column(String(30), default="Hinglish", nullable=False)
     brand_tone = Column(String(50), default="Energetic", nullable=False)
 

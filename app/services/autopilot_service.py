@@ -135,10 +135,21 @@ def ensure_autopilot_columns() -> None:
     user_cols = {
         "is_active": "BOOLEAN NOT NULL DEFAULT 1",
     }
+    business_cols = {
+        "business_description": "TEXT NOT NULL DEFAULT ''",
+        "products_services": "TEXT NOT NULL DEFAULT ''",
+        "usp_highlights": "TEXT NOT NULL DEFAULT ''",
+        "customer_pain_points": "TEXT NOT NULL DEFAULT ''",
+        "price_or_offer_range": "VARCHAR(240) NOT NULL DEFAULT ''",
+        "service_area": "VARCHAR(140) NOT NULL DEFAULT ''",
+        "preferred_cta": "VARCHAR(120) NOT NULL DEFAULT ''",
+        "trust_proof": "VARCHAR(260) NOT NULL DEFAULT ''",
+    }
     try:
         with engine.begin() as conn:
             for tbl, needed in (
                 ("users", user_cols),
+                ("business_profiles", business_cols),
                 ("autopilot_settings", settings_cols),
                 ("scheduled_autoposts", post_cols),
             ):

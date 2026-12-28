@@ -9,6 +9,8 @@ from app.database import get_db
 from app.dependencies import get_current_user
 from app.models import BusinessProfile, NotificationLog, User
 from app.schemas import (
+    AiBusinessBriefRequest,
+    AiBusinessBriefResponse,
     BusinessProfileIn,
     BusinessProfileOut,
     DailyPosterIdeasRequest,
@@ -19,6 +21,7 @@ from app.schemas import (
 )
 from app.services.fcm_service import notify_user_async
 from app.services.gemini_service import (
+    generate_ai_business_brief,
     generate_daily_poster_ideas,
     generate_offer_suggestions,
 )
@@ -39,6 +42,14 @@ def _profile_to_out(profile: BusinessProfile) -> BusinessProfileOut:
         business_name=profile.business_name,
         industry_category=profile.industry_category,
         tagline=profile.tagline,
+        business_description=getattr(profile, "business_description", "") or "",
+        products_services=getattr(profile, "products_services", "") or "",
+        usp_highlights=getattr(profile, "usp_highlights", "") or "",
+        customer_pain_points=getattr(profile, "customer_pain_points", "") or "",
+        price_or_offer_range=getattr(profile, "price_or_offer_range", "") or "",
+        service_area=getattr(profile, "service_area", "") or "",
+        preferred_cta=getattr(profile, "preferred_cta", "") or "",
+        trust_proof=getattr(profile, "trust_proof", "") or "",
         primary_color=profile.primary_color,
         secondary_color=profile.secondary_color,
         target_audience=profile.target_audience,
@@ -216,6 +227,26 @@ def ai_offer_suggestions(
         ) from exc
 
 
+@router.post("/ai-brief-assist", response_model=AiBusinessBriefResponse)
+def ai_business_brief_assist(
+    payload: AiBusinessBriefRequest,
+    current_user: User = Depends(get_current_user),
+) -> AiBusinessBriefResponse:
+    """
+    Universal AI Business Strategist for INFINITE business types:
+    Takes a business name, ANY custom niche, and optional rough products/services,
+    and returns a structured agency-grade marketing brief (tagline, description,
+    product list, USPs, customer pain points, target buyers, offer angle & CTA).
+    """
+    try:
+        return generate_ai_business_brief(payload)
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=f"Could not generate AI business brief: {exc}",
+        ) from exc
+
+
 @router.post("/ai-daily-poster-ideas", response_model=DailyPosterIdeasResponse)
 def ai_daily_poster_ideas(
     payload: DailyPosterIdeasRequest,
@@ -237,7 +268,7 @@ def ai_daily_poster_ideas(
         store_address=payload.store_address or (profile.store_address if profile else ""),
     )
     try:
-        res = generate_daily_poster_ideas(current_user.id, enriched, db=db)
+        res = generate_daily_poster_ideas(current_user.id, enriched, db=db, profile=profile)
         # Log once per date_key in Workflow Notification Logs
         date_marker = f'"date_key": "{enriched.date_key}"'
         already_logged = (
