@@ -547,7 +547,7 @@ def build_autopilot_overview(
             ScheduledAutoPost.media_path.isnot(None),
         )
         .order_by(ScheduledAutoPost.executed_at.desc(), ScheduledAutoPost.created_at.desc())
-        .limit(12)
+        .limit(50)
         .all()
     )
 
