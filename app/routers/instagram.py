@@ -9,7 +9,8 @@ from threading import Lock
 from typing import Dict, List, Optional, Tuple
 from urllib.parse import urlencode, urlparse
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, UploadFile, status
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, Response, UploadFile, status
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, HTMLResponse
 from sqlalchemy.orm import Session
 
@@ -492,18 +493,26 @@ def disconnect_instagram_account(
     return {"disconnected": True}
 
 
-@router.get("/temp/{filename}")
-def serve_temp_instagram_image(filename: str):
+@router.api_route("/temp/{filename}", methods=["GET", "HEAD"])
+def serve_temp_instagram_image(filename: str, request: Request):
     """
     Temporary public endpoint used ONLY while Meta's crawler fetches an image
-    during publishing (when `PUBLIC_BASE_URL` is configured). Files are deleted
-    immediately after publish finishes.
+    during single-image or Carousel publishing. Supports both GET and HEAD with
+    explicit Content-Length & image/jpeg headers required by Meta's media fetcher.
     """
     safe_name = Path(filename).name
     target = settings.TEMP_IG_DIR / safe_name
     if not target.exists() or not target.is_file():
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Temporary file expired.")
-    return FileResponse(path=target, media_type="image/jpeg", headers={"Cache-Control": "no-store"})
+    size = target.stat().st_size
+    headers = {
+        "Content-Length": str(size),
+        "Accept-Ranges": "bytes",
+        "Cache-Control": "public, max-age=300",
+    }
+    if request.method == "HEAD":
+        return Response(status_code=200, media_type="image/jpeg", headers=headers)
+    return FileResponse(path=target, media_type="image/jpeg", headers=headers)
 
 
 @router.post("/publish", response_model=InstagramPublishResponse)
@@ -547,7 +556,9 @@ async def publish_to_instagram(
         raw_path.write_bytes(raw_bytes)
 
         if is_video:
-            media_id, permalink = publish_reel_resumable(
+            # Run blocking Meta Graph API upload in threadpool so Uvicorn stays 100% responsive
+            media_id, permalink = await run_in_threadpool(
+                publish_reel_resumable,
                 ig_user_id=ig_user_id,
                 access_token=access_token,
                 video_path=raw_path,
@@ -567,11 +578,13 @@ async def publish_to_instagram(
                 instagram_media_id=media_id,
                 permalink=permalink,
                 placement="REELS",
+                slide_count=1,
                 message="Reel published live on Instagram!",
             )
 
         target_placement = "STORIES" if placement.upper() == "STORIES" else "FEED"
-        convert_to_instagram_jpeg(
+        await run_in_threadpool(
+            convert_to_instagram_jpeg,
             raw_path,
             jpg_path,
             enforce_feed_ratio=(target_placement == "FEED"),
@@ -583,7 +596,10 @@ async def publish_to_instagram(
             else None
         )
 
-        media_id, permalink = publish_image_post(
+        # CRITICAL: Run blocking Meta requests.post() in worker threadpool so Uvicorn's
+        # event loop stays free to serve GET/HEAD `/api/instagram/temp/{jpg}` to Meta's crawler!
+        media_id, permalink = await run_in_threadpool(
+            publish_image_post,
             ig_user_id=ig_user_id,
             access_token=access_token,
             jpg_path=jpg_path,
@@ -669,7 +685,12 @@ async def publish_carousel_to_instagram(
             jpg_path = settings.TEMP_IG_DIR / f"car_{batch_id}_{idx}.jpg"
             temp_files.extend([raw_path, jpg_path])
             raw_path.write_bytes(raw_bytes)
-            convert_to_instagram_jpeg(raw_path, jpg_path, target_size=target_size)
+            await run_in_threadpool(
+                convert_to_instagram_jpeg,
+                raw_path,
+                jpg_path,
+                target_size=target_size,
+            )
             jpg_paths.append(jpg_path)
             public_urls.append(
                 f"{pub_base}{settings.API_V1_PREFIX}/instagram/temp/{jpg_path.name}"
@@ -677,7 +698,10 @@ async def publish_carousel_to_instagram(
                 else None
             )
 
-        media_id, permalink = publish_carousel_post(
+        # CRITICAL: Run blocking Meta Carousel publish in threadpool so Uvicorn serves
+        # all `/api/instagram/temp/car_*.jpg` slides concurrently to Meta's crawler!
+        media_id, permalink = await run_in_threadpool(
+            publish_carousel_post,
             ig_user_id=ig_user_id,
             access_token=access_token,
             jpg_paths=jpg_paths,
