@@ -19,6 +19,9 @@ from app.schemas import (
     AdScriptGenerateResponse,
     AiBusinessBriefRequest,
     AiBusinessBriefResponse,
+    AiCategorySuggestionItem,
+    AiCategorySuggestionsRequest,
+    AiCategorySuggestionsResponse,
     AiGrammarCheckRequest,
     AiGrammarCheckResponse,
     AiOverviewSuggestionsRequest,
@@ -56,6 +59,7 @@ _OFFER_SUGGEST_CACHE: Dict[str, Tuple[float, List[OfferSuggestionItem]]] = {}
 # Keyed by (user_id, date_key, business_name, industry) -> persists full calendar day
 _DAILY_POSTER_IDEAS_CACHE: Dict[str, List[DailyPosterIdeaItem]] = {}
 _GOOGLE_LOOKUP_CACHE: Dict[str, Tuple[float, GoogleBusinessLookupResponse]] = {}
+_CATEGORY_SUGGEST_CACHE: Dict[str, Tuple[float, AiCategorySuggestionsResponse]] = {}
 _CACHE_LOCK = Lock()
 
 
@@ -2170,3 +2174,105 @@ def lookup_business_on_google(
         _GOOGLE_LOOKUP_CACHE[cache_key] = (now, result)
 
     return result
+
+
+STANDARD_PARENT_CATEGORIES = [
+    "Fashion & Apparel",
+    "Restaurants & Cafe",
+    "Beauty & Salon",
+    "Real Estate",
+    "Education & Coaching",
+    "Fitness & Wellness",
+    "Healthcare & Clinic",
+    "E-commerce & Retail",
+    "Technology & SaaS",
+    "Travel & Hospitality",
+    "General Business",
+]
+
+
+def generate_ai_category_suggestions(
+    req: AiCategorySuggestionsRequest,
+) -> AiCategorySuggestionsResponse:
+    """
+    Analyzes Business Name + Brief Description and returns 8-10 ultra-specific,
+    compact business niches/specializations tailored to ANY infinite business type.
+    """
+    biz = req.business_name.strip()
+    desc = (req.business_description or "").strip()
+    cache_key = _make_cache_key("ai_cats_v1", biz, desc)
+    now = time.time()
+    with _CACHE_LOCK:
+        cached = _CATEGORY_SUGGEST_CACHE.get(cache_key)
+        if cached and (now - cached[0]) < 1800:
+            return cached[1].model_copy(update={"cached": True})
+
+    client = _get_genai_client()
+    parents_csv = ", ".join(STANDARD_PARENT_CATEGORIES)
+    system_instruction = (
+        "You are an expert business classification & positioning strategist.\n"
+        "Analyze the user's Business Name and Brief Overview and suggest 8 to 10 crisp, accurate, "
+        "highly specific Business Type / Niche labels tailored directly to their business.\n"
+        "RULES:\n"
+        "1. Every `label` MUST be short and scannable (2 to 4 words max, e.g. 'School & College ERP', 'Healthcare Clinic Software', 'B2B SaaS Solutions', 'Custom Mobile Apps').\n"
+        "2. First suggestion MUST be the single best overall niche for the whole business (`is_best_match: true`).\n"
+        "3. Remaining 7-9 suggestions should cover specific sub-niches, verticals, or positioning angles mentioned or strongly implied by the business name & description.\n"
+        "4. `short_tag` should be a 1-word micro tag (e.g. 'Top Match', 'B2B', 'EdTech', 'HealthTech', 'Services', 'Retail', 'Local').\n"
+        f"5. `parent_category` and `best_parent_category` MUST be chosen from this exact list: {parents_csv}.\n"
+        "6. Output STRICT JSON with keys: `primary_niche`, `best_parent_category`, `suggestions` (list of objects with `label`, `short_tag`, `parent_category`, `is_best_match`)."
+    )
+    user_prompt = (
+        f"Business Name: {biz}\n"
+        f"Brief Description: {desc or 'Not provided — infer smartly from Business Name'}\n"
+        "Generate 8 to 10 crisp, tailored business type / niche pills."
+    )
+
+    response = client.models.generate_content(
+        model=settings.GEMINI_TEXT_MODEL,
+        contents=user_prompt,
+        config=types.GenerateContentConfig(
+            system_instruction=system_instruction,
+            response_mime_type="application/json",
+            temperature=0.45,
+        ),
+    )
+
+    parsed = _extract_json_object(getattr(response, "text", None) or "")
+    raw_items = parsed.get("suggestions") or []
+    best_parent = str(parsed.get("best_parent_category") or "General Business").strip()
+    if best_parent not in STANDARD_PARENT_CATEGORIES:
+        best_parent = "General Business"
+
+    items: List[AiCategorySuggestionItem] = []
+    seen = set()
+    for idx, entry in enumerate(raw_items):
+        if not isinstance(entry, dict):
+            continue
+        label = str(entry.get("label") or "").strip()[:56]
+        if not label or label.lower() in seen:
+            continue
+        seen.add(label.lower())
+        parent = str(entry.get("parent_category") or best_parent).strip()
+        if parent not in STANDARD_PARENT_CATEGORIES:
+            parent = best_parent
+        items.append(
+            AiCategorySuggestionItem(
+                label=label,
+                short_tag=str(entry.get("short_tag") or ("Best Fit" if idx == 0 else "")).strip()[:18],
+                parent_category=parent,
+                is_best_match=bool(entry.get("is_best_match")) or (idx == 0),
+            )
+        )
+        if len(items) >= 10:
+            break
+
+    primary_niche = str(parsed.get("primary_niche") or (items[0].label if items else best_parent)).strip()[:80]
+    res = AiCategorySuggestionsResponse(
+        primary_niche=primary_niche,
+        best_parent_category=best_parent,
+        suggestions=items,
+        cached=False,
+    )
+    with _CACHE_LOCK:
+        _CATEGORY_SUGGEST_CACHE[cache_key] = (now, res)
+    return res

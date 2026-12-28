@@ -591,3 +591,23 @@ class GoogleBusinessLookupResponse(BaseModel):
     whatsapp_number: str = ""
     source_urls: List[str] = Field(default_factory=list)
     message: str = ""
+
+
+class AiCategorySuggestionsRequest(BaseModel):
+    business_name: str = Field(..., min_length=2, max_length=140)
+    business_description: str = Field(default="", max_length=600)
+    language: str = Field(default="English", max_length=30)
+
+
+class AiCategorySuggestionItem(BaseModel):
+    label: str
+    short_tag: str = ""
+    parent_category: str = "General Business"
+    is_best_match: bool = False
+
+
+class AiCategorySuggestionsResponse(BaseModel):
+    primary_niche: str = ""
+    best_parent_category: str = "General Business"
+    suggestions: List[AiCategorySuggestionItem] = Field(default_factory=list)
+    cached: bool = False

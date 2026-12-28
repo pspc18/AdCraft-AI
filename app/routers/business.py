@@ -11,6 +11,8 @@ from app.models import BusinessProfile, NotificationLog, User
 from app.schemas import (
     AiBusinessBriefRequest,
     AiBusinessBriefResponse,
+    AiCategorySuggestionsRequest,
+    AiCategorySuggestionsResponse,
     AiGrammarCheckRequest,
     AiGrammarCheckResponse,
     AiOverviewSuggestionsRequest,
@@ -30,6 +32,7 @@ from app.services.fcm_service import notify_user_async
 from app.services.gemini_service import (
     check_and_fix_grammar,
     generate_ai_business_brief,
+    generate_ai_category_suggestions,
     generate_business_overview_suggestions,
     generate_daily_poster_ideas,
     generate_offer_suggestions,
@@ -295,6 +298,24 @@ def google_business_lookup(
         raise HTTPException(
             status_code=status.HTTP_502_BAD_GATEWAY,
             detail=f"Could not search Google for business details: {exc}",
+        ) from exc
+
+
+@router.post("/ai-category-suggestions", response_model=AiCategorySuggestionsResponse)
+def ai_category_suggestions(
+    payload: AiCategorySuggestionsRequest,
+    current_user: User = Depends(get_current_user),
+) -> AiCategorySuggestionsResponse:
+    """
+    Returns 8-10 compact, AI-tailored Business Type / Niche suggestions derived
+    directly from the user's Brand Name and Brief Business Overview.
+    """
+    try:
+        return generate_ai_category_suggestions(payload)
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=f"Could not generate AI category suggestions: {exc}",
         ) from exc
 
 
