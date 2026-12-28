@@ -287,12 +287,16 @@ def generate_banner(
     """
     assert_can_generate(db, current_user, "image")
     profile = _get_user_profile(current_user.id, db)
-    _acquire_ai_slot(current_user.id, "banner", settings.AI_BANNER_COOLDOWN_SECONDS)
+    # Allow sequential slides (2/4, 3/4, 4/4) in a Carousel batch without hitting cooldown!
+    is_followup_slide = int(getattr(payload, "slide_total", 0) or 0) >= 2 and int(getattr(payload, "slide_index", 0) or 0) >= 2
+    cooldown = 0 if is_followup_slide else settings.AI_BANNER_COOLDOWN_SECONDS
+    _acquire_ai_slot(current_user.id, "banner", cooldown)
     is_demo = False
     model_used = settings.FAL_BANNER_MODEL if settings.BANNER_PROVIDER == "fal" else settings.IMAGEN_MODEL
     failed = False
 
     media_kind = "banner" if payload.aspect_ratio == "16:9" else "poster"
+    creative_style_id = ""
     creative_style_label = "Auto Fresh"
     creative_angle_label = ""
     try:
@@ -304,6 +308,7 @@ def generate_banner(
             media_type=media_kind,
             record_history=True,
         )
+        creative_style_id = img_dna.style_id
         creative_style_label = img_dna.style_label
         creative_angle_label = img_dna.angle_label
         if settings.BANNER_PROVIDER == "fal" and settings.FAL_KEY:
@@ -363,6 +368,7 @@ def generate_banner(
         headers={
             "X-Aspect-Ratio": payload.aspect_ratio,
             "X-Model-Used": model_used,
+            "X-Creative-Style-Id": creative_style_id,
             "X-Creative-Style": creative_style_label,
             "X-Creative-Angle": creative_angle_label,
             "X-Is-Demo": "true" if is_demo else "false",

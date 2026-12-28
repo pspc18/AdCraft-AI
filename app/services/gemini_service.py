@@ -660,6 +660,26 @@ def build_banner_prompt_with_dna(
     raw_title = _strip_hex_and_meta(req.campaign_title)
     raw_offer = _strip_hex_and_meta(req.offer_text)
 
+    slide_idx = int(getattr(req, "slide_index", 0) or 0)
+    slide_tot = int(getattr(req, "slide_total", 0) or 0)
+    carousel_role_note = ""
+    if slide_tot >= 2 and 1 <= slide_idx <= slide_tot:
+        if slide_idx == 1:
+            carousel_role_note = (
+                f"CAROUSEL SLIDE {slide_idx}/{slide_tot} — COVER HOOK SLIDE: Create an irresistible scroll-stopping cover "
+                f"slide with a bold curiosity hook, clean visual drama, and a subtle 'SWIPE →' cue (do NOT dump the full pitch yet)."
+            )
+        elif slide_idx == slide_tot:
+            carousel_role_note = (
+                f"CAROUSEL SLIDE {slide_idx}/{slide_tot} — FINAL CONVERSION & CTA SLIDE: Deliver the knockout offer/payoff "
+                f"and unmistakable call-to-action to close the {slide_tot}-slide swipe story cleanly."
+            )
+        else:
+            carousel_role_note = (
+                f"CAROUSEL SLIDE {slide_idx}/{slide_tot} — STORY / PROOF SLIDE: Present ONE crisp, distinct point, feature, "
+                f"or visual transformation (completely different copy & focal visual from Slide 1!) that keeps viewers swiping."
+            )
+
     diversity_block = build_diversity_blacklist_prompt(active_dna)
 
     try:
@@ -695,6 +715,7 @@ def build_banner_prompt_with_dna(
             f"Aspect Ratio: {req.aspect_ratio}\n"
             f"Target Language Vibe: {req.language}\n"
             f"User Request / Prompt: {raw_brief or f'{raw_title} - {raw_offer}'}\n"
+            f"{f'Carousel Slide Role: {carousel_role_note}' + chr(10) if carousel_role_note else ''}"
             f"Campaign Hint: {raw_title}\n"
             f"Offer Hint: {raw_offer}\n"
         )

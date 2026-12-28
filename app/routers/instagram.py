@@ -6,11 +6,11 @@ import time
 import uuid
 from pathlib import Path
 from threading import Lock
-from typing import Dict, Optional, Tuple
+from typing import Dict, List, Optional, Tuple
+from urllib.parse import urlencode, urlparse
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, UploadFile, status
 from fastapi.responses import FileResponse, HTMLResponse
-from urllib.parse import urlencode
 from sqlalchemy.orm import Session
 
 from app.config import get_settings
@@ -28,6 +28,7 @@ from app.services.instagram_service import (
     build_meta_oauth_url,
     convert_to_instagram_jpeg,
     exchange_meta_oauth_code,
+    publish_carousel_post,
     publish_image_post,
     publish_reel_resumable,
     verify_instagram_credentials,
@@ -189,9 +190,34 @@ def _resolve_credentials(user_id: int, db: Session) -> Tuple[Optional[str], Opti
     return None, None, None, "none"
 
 
-def _is_image_hosting_ready() -> bool:
-    pub = settings.PUBLIC_BASE_URL.strip()
-    return pub.startswith("https://") or bool(settings.IMGBB_API_KEY.strip())
+def _resolve_public_https_base(request: Optional[Request] = None) -> str:
+    """
+    Resolves a publicly reachable HTTPS origin for Instagram's image crawler:
+      1. Explicit `PUBLIC_BASE_URL` (if https://)
+      2. Origin of `META_REDIRECT_URI` (e.g. https://aicraft.rusoft.in)
+      3. Reverse-proxy `X-Forwarded-Proto: https` + `Host` or `request.base_url`
+    """
+    pub = (settings.PUBLIC_BASE_URL or "").strip().rstrip("/")
+    if pub.startswith("https://"):
+        return pub
+    redir = (settings.META_REDIRECT_URI or "").strip()
+    if redir.startswith("https://"):
+        parsed = urlparse(redir)
+        if parsed.scheme == "https" and parsed.netloc:
+            return f"https://{parsed.netloc}"
+    if request is not None:
+        fwd_proto = (request.headers.get("x-forwarded-proto") or "").split(",")[0].strip().lower()
+        fwd_host = (request.headers.get("x-forwarded-host") or request.headers.get("host") or "").split(",")[0].strip()
+        if fwd_proto == "https" and fwd_host and "localhost" not in fwd_host and "127.0.0.1" not in fwd_host:
+            return f"https://{fwd_host}"
+        base = str(request.base_url).rstrip("/")
+        if base.startswith("https://"):
+            return base
+    return ""
+
+
+def _is_image_hosting_ready(request: Optional[Request] = None) -> bool:
+    return bool(_resolve_public_https_base(request)) or bool(settings.IMGBB_API_KEY.strip())
 
 
 @router.get("/status", response_model=InstagramStatusResponse)
@@ -205,7 +231,7 @@ def get_instagram_status(
     if not ig_id or not token:
         return InstagramStatusResponse(
             connected=False,
-            image_hosting_ready=_is_image_hosting_ready(),
+            image_hosting_ready=_is_image_hosting_ready(request),
             oauth_configured=_is_oauth_configured(),
             redirect_uri=redirect_uri,
             source="none",
@@ -217,7 +243,7 @@ def get_instagram_status(
         username=conn.username if conn else "env-account",
         name=conn.name if conn else "Instagram Business",
         profile_picture_url=conn.profile_picture_url if conn else "",
-        image_hosting_ready=_is_image_hosting_ready(),
+        image_hosting_ready=_is_image_hosting_ready(request),
         oauth_configured=_is_oauth_configured(),
         redirect_uri=redirect_uri,
         source="account" if source == "account" else "env",
@@ -482,6 +508,7 @@ def serve_temp_instagram_image(filename: str):
 
 @router.post("/publish", response_model=InstagramPublishResponse)
 async def publish_to_instagram(
+    request: Request,
     file: UploadFile = File(...),
     media_kind: str = Form("image"),      # "video" | "image"
     placement: str = Form("FEED"),        # "REELS" | "FEED" | "STORIES"
@@ -543,15 +570,19 @@ async def publish_to_instagram(
                 message="Reel published live on Instagram!",
             )
 
-        convert_to_instagram_jpeg(raw_path, jpg_path)
-        pub_base = settings.PUBLIC_BASE_URL.strip().rstrip("/")
+        target_placement = "STORIES" if placement.upper() == "STORIES" else "FEED"
+        convert_to_instagram_jpeg(
+            raw_path,
+            jpg_path,
+            enforce_feed_ratio=(target_placement == "FEED"),
+        )
+        pub_base = _resolve_public_https_base(request)
         public_temp_url = (
             f"{pub_base}{settings.API_V1_PREFIX}/instagram/temp/{jpg_path.name}"
             if pub_base.startswith("https://")
             else None
         )
 
-        target_placement = "STORIES" if placement.upper() == "STORIES" else "FEED"
         media_id, permalink = publish_image_post(
             ig_user_id=ig_user_id,
             access_token=access_token,
@@ -573,6 +604,7 @@ async def publish_to_instagram(
             instagram_media_id=media_id,
             permalink=permalink,
             placement=target_placement,
+            slide_count=1,
             message=f"Published to Instagram {target_placement.title()}!",
         )
     except HTTPException:
@@ -586,3 +618,97 @@ async def publish_to_instagram(
     finally:
         raw_path.unlink(missing_ok=True)
         jpg_path.unlink(missing_ok=True)
+
+
+@router.post("/publish-carousel", response_model=InstagramPublishResponse)
+async def publish_carousel_to_instagram(
+    request: Request,
+    files: List[UploadFile] = File(...),
+    caption: str = Form(""),
+    aspect_mode: str = Form("4:5"),  # "4:5" (1080x1350) | "1:1" (1080x1080)
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> InstagramPublishResponse:
+    """
+    Publishes a bulk multi-image Instagram Carousel (2/2, 3/3, 4/4 ... up to 10/10 swipeable
+    slides) directly to the user's connected Instagram Business/Creator account via Meta Graph API.
+    Automatically normalizes every slide to crisp uniform 4:5 (1080x1350) or 1:1 (1080x1080) JPEG
+    so mixed poster/banner dimensions publish seamlessly with zero aspect-ratio errors.
+    """
+    ig_user_id, access_token, ig_conn, _ = _resolve_credentials(current_user.id, db)
+    ig_handle = f"@{ig_conn.username}" if ig_conn and ig_conn.username else "your Instagram"
+    if not ig_user_id or not access_token:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Instagram account not connected. Connect Instagram in Profile first.",
+        )
+
+    if len(files) < 2 or len(files) > 10:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Select between 2 and 10 images for an Instagram Carousel post (e.g. 2/2 or 4/4).",
+        )
+
+    target_size = (1080, 1080) if aspect_mode.strip() == "1:1" else (1080, 1350)
+    pub_base = _resolve_public_https_base(request)
+    batch_id = uuid.uuid4().hex[:12]
+
+    temp_files: List[Path] = []
+    jpg_paths: List[Path] = []
+    public_urls: List[Optional[str]] = []
+
+    try:
+        for idx, upload in enumerate(files):
+            raw_bytes = await upload.read()
+            if not raw_bytes:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail=f"Slide {idx + 1} image file is empty.",
+                )
+            raw_path = settings.TEMP_IG_DIR / f"car_{batch_id}_{idx}_raw.png"
+            jpg_path = settings.TEMP_IG_DIR / f"car_{batch_id}_{idx}.jpg"
+            temp_files.extend([raw_path, jpg_path])
+            raw_path.write_bytes(raw_bytes)
+            convert_to_instagram_jpeg(raw_path, jpg_path, target_size=target_size)
+            jpg_paths.append(jpg_path)
+            public_urls.append(
+                f"{pub_base}{settings.API_V1_PREFIX}/instagram/temp/{jpg_path.name}"
+                if pub_base.startswith("https://")
+                else None
+            )
+
+        media_id, permalink = publish_carousel_post(
+            ig_user_id=ig_user_id,
+            access_token=access_token,
+            jpg_paths=jpg_paths,
+            caption=caption,
+            public_temp_urls=public_urls,
+        )
+        n = len(jpg_paths)
+        notify_user_async(
+            current_user.id,
+            category="instagram_published",
+            title=f"🚀 Carousel ({n}/{n}) Live on Instagram!",
+            body=f"Your {n}-slide swipeable Carousel post is now live on {ig_handle}.",
+            data={"screen": "MyCreations", "permalink": permalink or "", "placement": "CAROUSEL", "slide_count": n},
+            channel_id="instagram_publish",
+        )
+        return InstagramPublishResponse(
+            success=True,
+            instagram_media_id=media_id,
+            permalink=permalink,
+            placement="CAROUSEL",
+            slide_count=n,
+            message=f"Carousel ({n}/{n} slides) published live on Instagram!",
+        )
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.exception("Instagram carousel publish failed")
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=str(exc),
+        ) from exc
+    finally:
+        for f in temp_files:
+            f.unlink(missing_ok=True)

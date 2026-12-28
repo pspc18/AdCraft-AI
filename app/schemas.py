@@ -154,6 +154,8 @@ class BannerGenerateRequest(BaseModel):
     custom_instructions: str = Field(default="", max_length=600)
     visual_style: str = Field(default="auto", max_length=64)
     avoid_recent_titles: List[str] = Field(default_factory=list, max_length=20)
+    slide_index: int = Field(default=0, ge=0, le=10)
+    slide_total: int = Field(default=0, ge=0, le=10)
 
 
 class VideoGenerateRequest(BaseModel):
@@ -276,6 +278,7 @@ class InstagramPublishResponse(BaseModel):
     instagram_media_id: str
     permalink: Optional[str] = None
     placement: str
+    slide_count: int = 1
     message: str
 
 

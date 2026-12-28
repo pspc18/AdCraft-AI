@@ -2,11 +2,11 @@ import base64
 import logging
 import time
 from pathlib import Path
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import urlencode
 
 import requests
-from PIL import Image
+from PIL import Image, ImageFilter, ImageOps
 
 from app.config import get_settings
 
@@ -431,13 +431,52 @@ def publish_reel_resumable(
     return _publish_container(ig_user_id, creation_id, access_token)
 
 
-def convert_to_instagram_jpeg(source_path: Path, dest_jpg_path: Path) -> Path:
+def _fit_image_with_blur_canvas(rgb: Image.Image, target_w: int, target_h: int) -> Image.Image:
     """
-    Instagram Graph API requires JPEG format for `image_url` posts/stories.
-    Converts PNG/WebP cleanly into high-quality RGB JPEG.
+    Fits any image cleanly into `(target_w, target_h)` without cropping logos or text,
+    filling any side/vertical margin with a refined softly-blurred color-matched backdrop.
     """
-    with Image.open(source_path) as img:
+    bg = ImageOps.fit(rgb, (target_w, target_h), method=Image.Resampling.LANCZOS)
+    bg = bg.filter(ImageFilter.GaussianBlur(radius=28))
+    fg = rgb.copy()
+    fg.thumbnail((target_w, target_h), Image.Resampling.LANCZOS)
+    x = (target_w - fg.width) // 2
+    y = (target_h - fg.height) // 2
+    bg.paste(fg, (x, y))
+    return bg
+
+
+def convert_to_instagram_jpeg(
+    source_path: Path,
+    dest_jpg_path: Path,
+    *,
+    enforce_feed_ratio: bool = False,
+    target_size: Optional[Tuple[int, int]] = None,
+) -> Path:
+    """
+    Instagram Graph API requires JPEG format for `image_url` posts/stories/carousels.
+    - When `target_size` is provided (e.g. `(1080, 1350)` for Carousels), fits every
+      slide cleanly to identical dimensions so mixed-ratio images never fail Meta's
+      carousel validation.
+    - When `enforce_feed_ratio=True`, ensures ratio stays strictly inside Meta Feed's
+      supported `[0.8 (4:5) .. 1.91 (1.91:1)]` range (e.g. adapting 9:16 posters to 4:5).
+    """
+    with Image.open(source_path) as raw_img:
+        img = ImageOps.exif_transpose(raw_img)
         rgb = img.convert("RGB")
+        w, h = rgb.size
+
+        if target_size is not None:
+            rgb = _fit_image_with_blur_canvas(rgb, target_size[0], target_size[1])
+        elif enforce_feed_ratio and h > 0:
+            ratio = w / float(h)
+            if ratio < 0.80:
+                # Tall image (e.g. 9:16 poster) -> adapt cleanly to 4:5 (1080x1350)
+                rgb = _fit_image_with_blur_canvas(rgb, 1080, 1350)
+            elif ratio > 1.91:
+                # Ultra-wide banner -> adapt cleanly to 1.91:1 (1080x566)
+                rgb = _fit_image_with_blur_canvas(rgb, 1080, 566)
+
         rgb.save(dest_jpg_path, format="JPEG", quality=93, optimize=True)
     return dest_jpg_path
 
@@ -513,3 +552,81 @@ def publish_image_post(
 
     _poll_container_until_ready(creation_id, access_token, max_polls=20, interval_sec=2.0)
     return _publish_container(ig_user_id, creation_id, access_token)
+
+
+def publish_carousel_post(
+    ig_user_id: str,
+    access_token: str,
+    jpg_paths: List[Path],
+    caption: str = "",
+    public_temp_urls: Optional[List[Optional[str]]] = None,
+) -> Tuple[str, Optional[str]]:
+    """
+    Publishes a multi-slide Instagram Carousel (2 to 10 swipeable images: 2/2, 3/3, 4/4 ... 10/10)
+    via official Meta Graph API v22.0:
+      1. Creates each child container with `is_carousel_item=true`
+      2. Polls every child container until `FINISHED`
+      3. Creates parent container with `media_type=CAROUSEL` & `children=<ids>`
+      4. Polls parent container & publishes via `/{ig_user_id}/media_publish`
+    """
+    total = len(jpg_paths)
+    if total < 2 or total > 10:
+        raise RuntimeError("Instagram Carousel posts require between 2 and 10 images.")
+
+    urls = public_temp_urls or [None] * total
+    child_ids: List[str] = []
+
+    for idx, jpg_path in enumerate(jpg_paths):
+        slide_url = urls[idx] if idx < len(urls) else None
+        if not slide_url and settings.IMGBB_API_KEY.strip():
+            slide_url = _upload_ephemeral_imgbb(jpg_path)
+        if not slide_url:
+            raise RuntimeError(
+                "Instagram Graph API requires a public HTTPS URL to fetch Carousel images. "
+                "Ensure PUBLIC_BASE_URL or META_REDIRECT_URI uses HTTPS (or configure IMGBB_API_KEY)."
+            )
+
+        child_resp = requests.post(
+            _graph_url(f"{ig_user_id}/media"),
+            data={
+                "image_url": slide_url,
+                "is_carousel_item": "true",
+                "access_token": access_token,
+            },
+            timeout=30,
+        )
+        if not child_resp.ok:
+            raise RuntimeError(
+                f"Instagram carousel slide {idx + 1}/{total} failed: {_extract_meta_error(child_resp)}"
+            )
+        cid = str(child_resp.json().get("id") or "")
+        if not cid:
+            raise RuntimeError(f"Instagram did not return a container ID for slide {idx + 1}/{total}.")
+        child_ids.append(cid)
+
+    # Wait for all child items to reach FINISHED status
+    for cid in child_ids:
+        _poll_container_until_ready(cid, access_token, max_polls=20, interval_sec=2.0)
+
+    # Create parent CAROUSEL container
+    parent_resp = requests.post(
+        _graph_url(f"{ig_user_id}/media"),
+        data={
+            "media_type": "CAROUSEL",
+            "children": ",".join(child_ids),
+            "caption": caption.strip(),
+            "access_token": access_token,
+        },
+        timeout=30,
+    )
+    if not parent_resp.ok:
+        raise RuntimeError(
+            f"Instagram carousel container creation failed: {_extract_meta_error(parent_resp)}"
+        )
+
+    parent_id = str(parent_resp.json().get("id") or "")
+    if not parent_id:
+        raise RuntimeError("Instagram did not return a parent carousel container ID.")
+
+    _poll_container_until_ready(parent_id, access_token, max_polls=25, interval_sec=2.0)
+    return _publish_container(ig_user_id, parent_id, access_token)
