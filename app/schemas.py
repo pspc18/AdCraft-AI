@@ -566,3 +566,28 @@ class AdminAppVersionUpdateRequest(BaseModel):
     release_notes: str = Field(default="", max_length=2000)
     store_url: str = Field(..., min_length=8, max_length=500)
     send_push_notification: bool = True
+
+
+# --- Live Google Search Business Auto-Lookup Schemas ---
+
+class GoogleBusinessLookupRequest(BaseModel):
+    phone_number: Optional[str] = Field(default=None, max_length=32)
+    business_name: Optional[str] = Field(default=None, max_length=140)
+    city: Optional[str] = Field(default=None, max_length=100)
+    language: str = Field(default="English", max_length=30)
+
+
+class GoogleBusinessLookupResponse(BaseModel):
+    found: bool = False
+    match_source: Literal["phone_number", "brand_name", "not_found"] = "not_found"
+    confidence: Literal["high", "medium", "low"] = "low"
+    business_name: str = ""
+    business_description: str = ""
+    industry_category: str = ""
+    products_services: List[str] = Field(default_factory=list)
+    tagline: str = ""
+    store_address: str = ""
+    website: str = ""
+    whatsapp_number: str = ""
+    source_urls: List[str] = Field(default_factory=list)
+    message: str = ""

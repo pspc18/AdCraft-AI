@@ -20,6 +20,8 @@ from app.schemas import (
     BusinessProfileOut,
     DailyPosterIdeasRequest,
     DailyPosterIdeasResponse,
+    GoogleBusinessLookupRequest,
+    GoogleBusinessLookupResponse,
     LogoUploadResponse,
     OfferSuggestionsRequest,
     OfferSuggestionsResponse,
@@ -31,6 +33,7 @@ from app.services.gemini_service import (
     generate_business_overview_suggestions,
     generate_daily_poster_ideas,
     generate_offer_suggestions,
+    lookup_business_on_google,
     transcribe_business_voice_audio,
 )
 from app.services.image_service import compress_and_save_logo
@@ -270,6 +273,28 @@ def ai_business_overview_suggestions(
         raise HTTPException(
             status_code=status.HTTP_502_BAD_GATEWAY,
             detail=f"Could not generate overview suggestions: {exc}",
+        ) from exc
+
+
+@router.post("/google-lookup", response_model=GoogleBusinessLookupResponse)
+def google_business_lookup(
+    payload: GoogleBusinessLookupRequest,
+    current_user: User = Depends(get_current_user),
+) -> GoogleBusinessLookupResponse:
+    """
+    Worldwide live Google Search lookup using the user's registered mobile number
+    (with smart Brand Name fallback) to auto-discover Business Name, Brief Overview,
+    Industry/Niche, Products/Services, City/Address & Website.
+    """
+    try:
+        return lookup_business_on_google(
+            payload,
+            fallback_phone=current_user.phone_number,
+        )
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=f"Could not search Google for business details: {exc}",
         ) from exc
 
 

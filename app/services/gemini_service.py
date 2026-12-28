@@ -28,6 +28,8 @@ from app.schemas import (
     DailyPosterIdeaItem,
     DailyPosterIdeasRequest,
     DailyPosterIdeasResponse,
+    GoogleBusinessLookupRequest,
+    GoogleBusinessLookupResponse,
     OfferSuggestionItem,
     OfferSuggestionsRequest,
     OfferSuggestionsResponse,
@@ -53,6 +55,7 @@ _SCRIPT_CACHE: Dict[str, Tuple[float, AdScriptGenerateResponse]] = {}
 _OFFER_SUGGEST_CACHE: Dict[str, Tuple[float, List[OfferSuggestionItem]]] = {}
 # Keyed by (user_id, date_key, business_name, industry) -> persists full calendar day
 _DAILY_POSTER_IDEAS_CACHE: Dict[str, List[DailyPosterIdeaItem]] = {}
+_GOOGLE_LOOKUP_CACHE: Dict[str, Tuple[float, GoogleBusinessLookupResponse]] = {}
 _CACHE_LOCK = Lock()
 
 
@@ -1890,3 +1893,280 @@ def download_veo_video_to_temp(operation, destination_path: str) -> None:
 
     client.files.download(file=video_obj)
     video_obj.save(destination_path)
+
+
+def _format_phone_search_variants(raw_phone: str) -> List[str]:
+    """Builds worldwide & Indian search string variants for a phone number."""
+    cleaned = (raw_phone or "").strip()
+    digits = re.sub(r"\D", "", cleaned)
+    if len(digits) < 7:
+        return []
+
+    variants: List[str] = []
+    if cleaned:
+        variants.append(cleaned)
+    if digits not in variants:
+        variants.append(digits)
+
+    # Indian 10-digit or 91+10-digit formatting variants
+    if len(digits) == 10:
+        variants.extend([
+            f"+91 {digits}",
+            f"+91{digits}",
+            f"+91 {digits[:5]} {digits[5:]}",
+            f"{digits[:5]} {digits[5:]}",
+            f"0{digits}",
+        ])
+    elif len(digits) == 12 and digits.startswith("91"):
+        local10 = digits[2:]
+        variants.extend([
+            local10,
+            f"+91 {local10}",
+            f"+91 {local10[:5]} {local10[5:]}",
+            f"{local10[:5]} {local10[5:]}",
+            f"0{local10}",
+        ])
+    else:
+        variants.append(f"+{digits}")
+
+    out: List[str] = []
+    seen = set()
+    for v in variants:
+        k = v.strip()
+        if k and k not in seen:
+            seen.add(k)
+            out.append(k)
+    return out[:6]
+
+
+def _extract_json_object(raw_text: str) -> Dict[str, Any]:
+    """Safely extracts the first valid JSON object from model output (with or without fences)."""
+    text = (raw_text or "").strip()
+    if not text:
+        return {}
+    # Remove markdown code fences if present
+    fence_match = re.search(r"```(?:json)?\s*(\{.*?\})\s*```", text, flags=re.DOTALL | re.IGNORECASE)
+    if fence_match:
+        text = fence_match.group(1).strip()
+    else:
+        start = text.find("{")
+        end = text.rfind("}")
+        if start != -1 and end != -1 and end > start:
+            text = text[start : end + 1]
+    try:
+        parsed = json.loads(text)
+        return parsed if isinstance(parsed, dict) else {}
+    except Exception:
+        return {}
+
+
+def _extract_grounding_urls(response: Any) -> List[str]:
+    """Extracts verified public source URLs returned by Gemini Google Search Grounding."""
+    urls: List[str] = []
+    seen = set()
+    try:
+        candidates = getattr(response, "candidates", None) or []
+        for cand in candidates:
+            gm = getattr(cand, "grounding_metadata", None)
+            if not gm:
+                continue
+            chunks = getattr(gm, "grounding_chunks", None) or []
+            for ch in chunks:
+                web = getattr(ch, "web", None)
+                uri = getattr(web, "uri", None) if web else None
+                if uri and str(uri) not in seen:
+                    seen.add(str(uri))
+                    urls.append(str(uri))
+    except Exception:
+        pass
+    return urls[:5]
+
+
+def _run_grounded_business_search(
+    client: Any,
+    query_prompt: str,
+    match_source: str,
+    fallback_phone_clean: str,
+) -> GoogleBusinessLookupResponse:
+    """Executes a live Google Search grounded Gemini query and returns structured business details."""
+    system_instruction = (
+        "You are an expert worldwide Business Verification & Discovery Agent powered by LIVE Google Search.\n"
+        "Your job is to verify whether a REAL public business listing exists on Google (Google Business Profile / Maps, "
+        "official company website, Justdial, IndiaMART, Facebook, Instagram, LinkedIn, Yelp, Yellow Pages, or global directories) "
+        "for the given phone number or brand name.\n"
+        "STRICT ANTI-HALLUCINATION RULES:\n"
+        "1. ONLY return found=true if the live Google Search results genuinely confirm a real business matching the query.\n"
+        "2. For PHONE NUMBER searches: verify the exact phone number (ignoring spaces/country code formatting) actually appears "
+        "in the search results for that business. NEVER guess or invent a business if no matching listing is found — return found=false!\n"
+        "3. Write `business_description` as a crisp, agency-ready 2-3 sentence overview describing what the business actually builds, sells, or provides.\n"
+        "4. List up to 8 real `products_services` discovered from their website/listing.\n"
+        "5. Output ONLY a single raw JSON object (no markdown fences, no extra explanation text) with EXACTLY these keys:\n"
+        '{\n'
+        '  "found": true/false,\n'
+        '  "confidence": "high" | "medium" | "low",\n'
+        '  "business_name": "Official Business Name or empty string",\n'
+        '  "business_description": "2-3 sentence factual overview or empty string",\n'
+        '  "industry_category": "Exact industry/niche e.g. Software & ERP Solutions, Dental Clinic, Fashion Boutique",\n'
+        '  "products_services": ["Product 1", "Product 2"],\n'
+        '  "tagline": "Short brand tagline or empty string",\n'
+        '  "store_address": "City, State / Country or office address found",\n'
+        '  "website": "Official website URL or Instagram handle if found",\n'
+        '  "whatsapp_number": "Verified business phone number if found"\n'
+        '}'
+    )
+
+    candidate_models = _unique_models([
+        settings.GEMINI_TEXT_MODEL,
+        "gemini-2.5-flash",
+        "gemini-2.0-flash",
+    ])
+
+    last_err: Optional[Exception] = None
+    for model_name in candidate_models:
+        try:
+            response = client.models.generate_content(
+                model=model_name,
+                contents=query_prompt,
+                config=types.GenerateContentConfig(
+                    system_instruction=system_instruction,
+                    tools=[types.Tool(google_search=types.GoogleSearch())],
+                    temperature=0.15,
+                ),
+            )
+            raw_text = (getattr(response, "text", None) or "").strip()
+            parsed = _extract_json_object(raw_text)
+            source_urls = _extract_grounding_urls(response)
+
+            is_found = bool(parsed.get("found")) and bool(str(parsed.get("business_name") or "").strip())
+            if not is_found:
+                return GoogleBusinessLookupResponse(
+                    found=False,
+                    match_source="not_found",
+                    confidence="low",
+                    source_urls=source_urls,
+                    message="No verified public business listing found on Google for this search.",
+                )
+
+            raw_products = parsed.get("products_services") or []
+            clean_products: List[str] = []
+            if isinstance(raw_products, list):
+                for p in raw_products:
+                    ps = str(p or "").strip()
+                    if ps and ps not in clean_products:
+                        clean_products.append(ps)
+            elif isinstance(raw_products, str):
+                clean_products = [x.strip() for x in raw_products.split(",") if x.strip()]
+
+            conf = str(parsed.get("confidence") or "medium").lower().strip()
+            if conf not in ("high", "medium", "low"):
+                conf = "medium"
+
+            biz_name = str(parsed.get("business_name") or "").strip()[:140]
+            biz_desc = str(parsed.get("business_description") or "").strip()[:600]
+            return GoogleBusinessLookupResponse(
+                found=True,
+                match_source="phone_number" if match_source == "phone_number" else "brand_name",
+                confidence=conf,  # type: ignore[arg-type]
+                business_name=biz_name,
+                business_description=biz_desc,
+                industry_category=str(parsed.get("industry_category") or "").strip()[:120],
+                products_services=clean_products[:10],
+                tagline=str(parsed.get("tagline") or "").strip()[:160],
+                store_address=str(parsed.get("store_address") or "").strip()[:200],
+                website=str(parsed.get("website") or "").strip()[:200],
+                whatsapp_number=str(parsed.get("whatsapp_number") or fallback_phone_clean or "").strip()[:40],
+                source_urls=source_urls,
+                message=f"Found verified listing for {biz_name} on Google!",
+            )
+        except Exception as exc:
+            logger.warning("Google Search Grounding lookup failed on %s: %s", model_name, exc)
+            last_err = exc
+
+    raise RuntimeError(f"Live Google business lookup failed: {last_err}")
+
+
+def lookup_business_on_google(
+    req: GoogleBusinessLookupRequest,
+    fallback_phone: Optional[str] = None,
+) -> GoogleBusinessLookupResponse:
+    """
+    Searches Google worldwide using Gemini Google Search Grounding:
+    1) First by Phone Number (if provided or from logged-in account) when Brand Name is not explicitly overriding.
+    2) Falls back to Brand Name (+ optional City) if phone number has no public listing.
+    """
+    phone_raw = (req.phone_number or fallback_phone or "").strip()
+    brand_raw = (req.business_name or "").strip()
+    city_raw = (req.city or "").strip()
+    lang = (req.language or "English").strip() or "English"
+
+    cache_key = _make_cache_key("google_lookup_v1", phone_raw, brand_raw, city_raw, lang)
+    now = time.time()
+    with _CACHE_LOCK:
+        cached = _GOOGLE_LOOKUP_CACHE.get(cache_key)
+        if cached and (now - cached[0]) < 900:  # 15-minute cache
+            return cached[1]
+
+    client = _get_genai_client()
+    result = GoogleBusinessLookupResponse(
+        found=False,
+        match_source="not_found",
+        confidence="low",
+        message="Enter your mobile number or brand name to search Google.",
+    )
+
+    phone_variants = _format_phone_search_variants(phone_raw)
+
+    # Stage 1: Phone-Number Worldwide Search (when user hasn't typed a brand name yet, or alongside it)
+    if phone_variants:
+        variants_str = " OR ".join(f'"{v}"' for v in phone_variants[:4])
+        phone_prompt = (
+            f"Search Google worldwide for any registered business, company, shop, clinic, agency, or service "
+            f"associated with phone number: {variants_str}.\n"
+            f"Check Google Maps / Google Business Profile, company websites, Justdial, IndiaMART, Facebook, Instagram, LinkedIn, and directories.\n"
+            + (f"Additional hint (user typed brand name): {brand_raw}\n" if brand_raw else "")
+            + (f"Additional city/location hint: {city_raw}\n" if city_raw else "")
+            + f"Write `business_description` and `tagline` in clean {lang} (keep official business name & product names in English).\n"
+            + "Remember: if this phone number does NOT clearly appear on a public business listing, set found=false."
+        )
+        result = _run_grounded_business_search(
+            client,
+            phone_prompt,
+            match_source="phone_number",
+            fallback_phone_clean=phone_raw,
+        )
+
+    # Stage 2: Smart Fallback to Brand Name (+ City) Search if Phone Number wasn't publicly indexed
+    if not result.found and len(brand_raw) >= 2:
+        brand_prompt = (
+            f"Search Google worldwide for the business/brand named \"{brand_raw}\""
+            + (f" located in {city_raw}" if city_raw else "")
+            + ".\n"
+            "Find their official website, Google Business Profile, LinkedIn, Instagram, Justdial, or IndiaMART listing "
+            "to extract their real official Business Name, factual 2-3 sentence Brief Overview, Industry/Niche, "
+            "exact Products/Services list, Tagline, City/Office Address, and Website.\n"
+            + (f"Phone number hint if matching: {phone_raw}\n" if phone_raw else "")
+            + f"Write `business_description` and `tagline` in clean {lang} (keep official brand & product names accurate).\n"
+            + "If no real public business matches this brand name on Google, set found=false."
+        )
+        result = _run_grounded_business_search(
+            client,
+            brand_prompt,
+            match_source="brand_name",
+            fallback_phone_clean=phone_raw,
+        )
+
+    if not result.found:
+        if phone_variants and not brand_raw:
+            result.message = (
+                f"No public Google business listing found on {phone_raw}. "
+                "Type your Brand Name above & tap Search Google, or fill details directly."
+            )
+        else:
+            result.message = (
+                "No public Google business listing found. You can type or use Speak to fill your details."
+            )
+
+    with _CACHE_LOCK:
+        _GOOGLE_LOOKUP_CACHE[cache_key] = (now, result)
+
+    return result
