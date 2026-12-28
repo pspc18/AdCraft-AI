@@ -605,6 +605,7 @@
         <button class="nav-btn" data-tab="broadcast">📢 Broadcasting Hub <span class="nav-badge" id="nav-tok-cnt">0</span></button>
         <button class="nav-btn" data-tab="revenue">💰 Revenue Ledger</button>
         <button class="nav-btn" data-tab="notifications">🔔 Notification Logs</button>
+        <button class="nav-btn" data-tab="appversion">📱 App Updates</button>
 
         <div class="sidebar-foot">
           <button class="btn btn-secondary" id="theme-toggle-btn" style="width:100%;">☀️ Switch to Light Mode</button>
@@ -626,6 +627,7 @@
               <option value="broadcast">Broadcasting Hub</option>
               <option value="revenue">Revenue Ledger</option>
               <option value="notifications">Notification Logs</option>
+              <option value="appversion">App Updates</option>
             </select>
             <button class="btn btn-secondary" id="refresh-btn">↻ Refresh Live Data</button>
           </div>
@@ -1042,6 +1044,73 @@
               </div>
             </div>
           </section>
+
+          <!-- TAB: REMOTE APP VERSION & FORCE UPDATE CONTROL -->
+          <section id="tab-appversion" class="tab-pane">
+            <div class="card" style="max-width:780px;">
+              <div class="card-head">
+                <div>
+                  <div class="card-title">📱 Remote App Version &amp; Play Store Update Control</div>
+                  <div class="card-sub">Decide live from backend whether older app versions get a mandatory Force Update or skippable Update Later popup, plus the exact Play Store redirect URL.</div>
+                </div>
+                <select id="av-platform" class="input" style="width:auto;" onchange="loadAppVersion()">
+                  <option value="android">🤖 Android (Play Store)</option>
+                  <option value="ios">🍎 iOS (App Store)</option>
+                </select>
+              </div>
+
+              <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:14px;margin-top:10px;">
+                <div>
+                  <label class="field-lbl">Latest Version (SemVer)</label>
+                  <input id="av-latest-ver" class="input" placeholder="e.g. 1.0.1" />
+                </div>
+                <div>
+                  <label class="field-lbl">Latest Version Code</label>
+                  <input id="av-latest-code" type="number" min="1" class="input" placeholder="e.g. 2" />
+                </div>
+                <div>
+                  <label class="field-lbl">Min Supported Version</label>
+                  <input id="av-min-ver" class="input" placeholder="e.g. 1.0.0" />
+                </div>
+              </div>
+
+              <div style="display:flex;gap:20px;flex-wrap:wrap;margin-top:16px;padding:12px 14px;border-radius:12px;border:1px solid var(--border);background:var(--surface-2);">
+                <label style="display:flex;align-items:center;gap:8px;cursor:pointer;font-weight:700;font-size:13px;">
+                  <input type="checkbox" id="av-force" style="width:17px;height:17px;accent-color:var(--danger);" />
+                  🔒 Force Update (Hide "Update Later" — Mandatory)
+                </label>
+                <label style="display:flex;align-items:center;gap:8px;cursor:pointer;font-weight:700;font-size:13px;">
+                  <input type="checkbox" id="av-active" checked style="width:17px;height:17px;accent-color:var(--primary);" />
+                  ✅ Enable Version Check Prompt
+                </label>
+              </div>
+
+              <div style="margin-top:14px;">
+                <label class="field-lbl">Play Store / Redirect URL (Opened on "Update Now")</label>
+                <input id="av-store-url" class="input" placeholder="https://play.google.com/store/apps/details?id=com.promoai.studio" />
+              </div>
+
+              <div style="margin-top:14px;">
+                <label class="field-lbl">Update Modal Title</label>
+                <input id="av-title" class="input" placeholder="New Update Available!" />
+              </div>
+
+              <div style="margin-top:14px;">
+                <label class="field-lbl">Update Modal Message</label>
+                <textarea id="av-msg" class="input" rows="2" placeholder="Describe why users should update..."></textarea>
+              </div>
+
+              <div style="margin-top:14px;">
+                <label class="field-lbl">What's New Bullet Points (1 per line)</label>
+                <textarea id="av-notes" class="input" rows="4" placeholder="Fresh AI Creative Styles&#10;Instagram Multi-Image Carousel (2/2, 4/4)&#10;Faster performance"></textarea>
+              </div>
+
+              <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px;margin-top:16px;">
+                <div id="av-status-hint" style="font-size:12px;color:var(--text-2);"></div>
+                <button class="btn btn-primary" id="av-save-btn" onclick="saveAppVersion()">💾 Save &amp; Push Update Config Live</button>
+              </div>
+            </div>
+          </section>
         </main>
       </div>
     </div>
@@ -1194,6 +1263,7 @@
       broadcast: ['Broadcasting Hub (FCM & Push Messaging)', 'Send instant push broadcasts to all available device tokens or targeted user plans'],
       revenue: ['Revenue & Subscription Ledger', 'Complete invoice history across Lite (₹899), Growth (₹2,100) & Scale (₹6,700)'],
       notifications: ['System Workflow Notification Logs', 'Real-time audit log of WhatsApp OTP, FCM push, Instagram posts & Auto-Pilot events'],
+      appversion: ['Remote App Version & Force Update Control', 'Control latest version, Force vs Optional update mode, release notes & Play Store redirect URL live'],
     };
 
     function switchTab(tab) {
@@ -1215,6 +1285,57 @@
       else if (currentTab === 'broadcast') loadBroadcastHub();
       else if (currentTab === 'revenue') loadRevenue();
       else if (currentTab === 'notifications') loadNotifications();
+      else if (currentTab === 'appversion') loadAppVersion();
+    }
+
+    async function loadAppVersion() {
+      const plat = document.getElementById('av-platform').value || 'android';
+      try {
+        const d = await api(`/api/admin/app-version?platform=${encodeURIComponent(plat)}`);
+        document.getElementById('av-latest-ver').value = d.latest_version || '1.0.0';
+        document.getElementById('av-latest-code').value = d.latest_version_code || 1;
+        document.getElementById('av-min-ver').value = d.min_supported_version || '1.0.0';
+        document.getElementById('av-force').checked = !!d.force_update;
+        document.getElementById('av-active').checked = d.is_active !== false;
+        document.getElementById('av-store-url').value = d.store_url || '';
+        document.getElementById('av-title').value = d.update_title || '';
+        document.getElementById('av-msg').value = d.update_message || '';
+        document.getElementById('av-notes').value = d.release_notes || '';
+        document.getElementById('av-status-hint').textContent =
+          `Active Mode: ${d.force_update ? '🔒 FORCE UPDATE (No Skip)' : '✨ OPTIONAL (Update Now + Update Later)'} • Latest v${d.latest_version} (code ${d.latest_version_code})`;
+      } catch (err) {
+        toast(err.message, true);
+      }
+    }
+
+    async function saveAppVersion() {
+      const btn = document.getElementById('av-save-btn');
+      btn.disabled = true;
+      btn.textContent = 'Saving...';
+      try {
+        const res = await api('/api/admin/app-version', {
+          method: 'POST',
+          body: JSON.stringify({
+            platform: document.getElementById('av-platform').value || 'android',
+            latest_version: document.getElementById('av-latest-ver').value.trim() || '1.0.0',
+            latest_version_code: parseInt(document.getElementById('av-latest-code').value || '1', 10) || 1,
+            min_supported_version: document.getElementById('av-min-ver').value.trim() || '1.0.0',
+            force_update: document.getElementById('av-force').checked,
+            is_active: document.getElementById('av-active').checked,
+            store_url: document.getElementById('av-store-url').value.trim(),
+            update_title: document.getElementById('av-title').value.trim() || 'New Update Available!',
+            update_message: document.getElementById('av-msg').value.trim(),
+            release_notes: document.getElementById('av-notes').value.trim(),
+          }),
+        });
+        toast(res.message || 'App version config saved!');
+        loadAppVersion();
+      } catch (err) {
+        toast(err.message, true);
+      } finally {
+        btn.disabled = false;
+        btn.textContent = '💾 Save & Push Update Config Live';
+      }
     }
 
     async function loadOverview() {

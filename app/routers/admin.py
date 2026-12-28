@@ -25,6 +25,8 @@ from app.models import (
     UserSubscription,
 )
 from app.services.auth_service import create_admin_access_token
+from app.routers.app_version import get_or_create_app_version_config
+from app.schemas import AdminAppVersionUpdateRequest
 from app.services.autopilot_service import (
     IST_TZ,
     format_date_dmy,
@@ -1269,4 +1271,64 @@ def admin_save_whatsapp_config(
         "ok": True,
         "whatsapp": st,
         "message": f"WhatsApp OTP Gateway (Chatway) saved & active{test_msg}",
+    }
+
+
+@router.get("/app-version")
+def admin_get_app_version(
+    platform: str = Query(default="android"),
+    _admin: Dict[str, Any] = Depends(get_current_admin),
+    db: Session = Depends(get_db),
+) -> Dict[str, Any]:
+    cfg = get_or_create_app_version_config(db, platform)
+    return {
+        "platform": cfg.platform,
+        "latest_version": cfg.latest_version,
+        "latest_version_code": int(cfg.latest_version_code or 1),
+        "min_supported_version": cfg.min_supported_version,
+        "force_update": bool(cfg.force_update),
+        "is_active": bool(cfg.is_active),
+        "update_title": cfg.update_title,
+        "update_message": cfg.update_message,
+        "release_notes": cfg.release_notes,
+        "store_url": cfg.store_url,
+        "updated_at": cfg.updated_at.isoformat() if cfg.updated_at else None,
+    }
+
+
+@router.post("/app-version")
+def admin_save_app_version(
+    payload: AdminAppVersionUpdateRequest,
+    _admin: Dict[str, Any] = Depends(get_current_admin),
+    db: Session = Depends(get_db),
+) -> Dict[str, Any]:
+    cfg = get_or_create_app_version_config(db, payload.platform)
+    cfg.latest_version = payload.latest_version.strip()
+    cfg.latest_version_code = int(payload.latest_version_code)
+    cfg.min_supported_version = payload.min_supported_version.strip()
+    cfg.force_update = bool(payload.force_update)
+    cfg.is_active = bool(payload.is_active)
+    cfg.update_title = payload.update_title.strip()
+    cfg.update_message = payload.update_message.strip()
+    cfg.release_notes = payload.release_notes.strip()
+    cfg.store_url = payload.store_url.strip()
+    db.commit()
+    db.refresh(cfg)
+    mode_lbl = "FORCE UPDATE (Mandatory)" if cfg.force_update else "OPTIONAL (Update Now + Later)"
+    return {
+        "ok": True,
+        "config": {
+            "platform": cfg.platform,
+            "latest_version": cfg.latest_version,
+            "latest_version_code": int(cfg.latest_version_code or 1),
+            "min_supported_version": cfg.min_supported_version,
+            "force_update": bool(cfg.force_update),
+            "is_active": bool(cfg.is_active),
+            "update_title": cfg.update_title,
+            "update_message": cfg.update_message,
+            "release_notes": cfg.release_notes,
+            "store_url": cfg.store_url,
+            "updated_at": cfg.updated_at.isoformat() if cfg.updated_at else None,
+        },
+        "message": f"Saved {cfg.platform.upper()} v{cfg.latest_version} — {mode_lbl}!",
     }

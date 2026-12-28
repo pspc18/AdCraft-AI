@@ -300,3 +300,37 @@ class CreativeHistory(Base):
     created_at = Column(DateTime(timezone=True), default=utc_now, index=True, nullable=False)
 
     user = relationship("User", back_populates="creative_history")
+
+
+class AppVersionConfig(Base):
+    """
+    Remote mobile App Version & Force/Optional Update configuration managed from
+    the Super Admin Panel. Controls whether users see 'Update Now' only (force)
+    or 'Update Now' + 'Update Later' (optional), plus the exact Play Store URL.
+    """
+    __tablename__ = "app_version_configs"
+
+    id = Column(Integer, primary_key=True, index=True)
+    platform = Column(String(20), unique=True, index=True, nullable=False, default="android")
+    latest_version = Column(String(32), default="1.0.0", nullable=False)
+    latest_version_code = Column(Integer, default=1, nullable=False)
+    min_supported_version = Column(String(32), default="1.0.0", nullable=False)
+    force_update = Column(Boolean, default=False, nullable=False)
+    is_active = Column(Boolean, default=True, nullable=False)
+    update_title = Column(String(160), default="New Update Available!", nullable=False)
+    update_message = Column(
+        Text,
+        default="A newer version of AdCraft AI Studio is ready with fresh features, faster AI generation, and improvements.",
+        nullable=False,
+    )
+    release_notes = Column(
+        Text,
+        default="Fresh AI Creative Styles with zero-repeat protection\nInstagram Multi-Image Carousel (2/2, 4/4) posting\nFaster performance & smoother studio experience",
+        nullable=False,
+    )
+    store_url = Column(
+        String(500),
+        default="https://play.google.com/store/apps/details?id=com.promoai.studio",
+        nullable=False,
+    )
+    updated_at = Column(DateTime(timezone=True), default=utc_now, onupdate=utc_now, nullable=False)

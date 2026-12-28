@@ -476,3 +476,35 @@ class AutoPilotOverviewResponse(BaseModel):
     upcoming_slots: List[UpcomingAutoPilotSlotOut] = Field(default_factory=list)
     creations: List[ScheduledAutoPostOut] = Field(default_factory=list)
     message: Optional[str] = None
+
+
+# --- Remote App Version & Update Control Schemas ---
+
+class AppVersionCheckResponse(BaseModel):
+    platform: str = "android"
+    current_version: str = "1.0.0"
+    current_version_code: int = 1
+    latest_version: str = "1.0.0"
+    latest_version_code: int = 1
+    min_supported_version: str = "1.0.0"
+    update_available: bool = False
+    force_update: bool = False
+    is_active: bool = True
+    update_title: str = "New Update Available!"
+    update_message: str = ""
+    release_notes: List[str] = Field(default_factory=list)
+    store_url: str = "https://play.google.com/store/apps/details?id=com.promoai.studio"
+    updated_at: Optional[datetime] = None
+
+
+class AdminAppVersionUpdateRequest(BaseModel):
+    platform: Literal["android", "ios"] = "android"
+    latest_version: str = Field(..., min_length=1, max_length=32)
+    latest_version_code: int = Field(default=1, ge=1, le=999999)
+    min_supported_version: str = Field(default="1.0.0", min_length=1, max_length=32)
+    force_update: bool = False
+    is_active: bool = True
+    update_title: str = Field(default="New Update Available!", min_length=2, max_length=160)
+    update_message: str = Field(default="", max_length=1000)
+    release_notes: str = Field(default="", max_length=2000)
+    store_url: str = Field(..., min_length=8, max_length=500)
