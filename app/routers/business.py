@@ -289,7 +289,7 @@ def google_business_lookup(
     try:
         return lookup_business_on_google(
             payload,
-            fallback_phone=current_user.phone_number,
+            fallback_phone=getattr(current_user, "phone", None),
         )
     except Exception as exc:
         raise HTTPException(
