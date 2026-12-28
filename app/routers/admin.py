@@ -1314,9 +1314,56 @@ def admin_save_app_version(
     cfg.store_url = payload.store_url.strip()
     db.commit()
     db.refresh(cfg)
+
+    push_sent = 0
+    push_failed = 0
+    targeted_users = 0
+    if payload.send_push_notification and cfg.is_active:
+        active_users = db.query(User).filter(User.is_active.is_(True)).all()
+        targeted_users = len(active_users)
+        push_title = (
+            f"🔒 Mandatory Update v{cfg.latest_version}"
+            if cfg.force_update
+            else f"🚀 {cfg.update_title or f'New Update v{cfg.latest_version}'}"
+        )[:120]
+        push_body = (
+            cfg.update_message
+            or f"Version {cfg.latest_version} is now available on Play Store. Tap to update now!"
+        )[:220]
+        for u in active_users:
+            try:
+                res = notify_user(
+                    db,
+                    u.id,
+                    category="app_update",
+                    title=push_title,
+                    body=push_body,
+                    data={
+                        "type": "app_update",
+                        "platform": cfg.platform,
+                        "latest_version": cfg.latest_version,
+                        "latest_version_code": str(cfg.latest_version_code),
+                        "force_update": "true" if cfg.force_update else "false",
+                        "store_url": cfg.store_url,
+                    },
+                    channel_id="adcraft_default",
+                )
+                push_sent += int(res.get("sent", 0))
+                push_failed += int(res.get("failed", 0))
+            except Exception:
+                push_failed += 1
+
     mode_lbl = "FORCE UPDATE (Mandatory)" if cfg.force_update else "OPTIONAL (Update Now + Later)"
+    push_note = (
+        f" • Push sent to {push_sent} device(s)"
+        if payload.send_push_notification and cfg.is_active
+        else ""
+    )
     return {
         "ok": True,
+        "push_sent": push_sent,
+        "push_failed": push_failed,
+        "targeted_users": targeted_users,
         "config": {
             "platform": cfg.platform,
             "latest_version": cfg.latest_version,
@@ -1330,5 +1377,5 @@ def admin_save_app_version(
             "store_url": cfg.store_url,
             "updated_at": cfg.updated_at.isoformat() if cfg.updated_at else None,
         },
-        "message": f"Saved {cfg.platform.upper()} v{cfg.latest_version} — {mode_lbl}!",
+        "message": f"Saved {cfg.platform.upper()} v{cfg.latest_version} — {mode_lbl}{push_note}!",
     }

@@ -508,3 +508,4 @@ class AdminAppVersionUpdateRequest(BaseModel):
     update_message: str = Field(default="", max_length=1000)
     release_notes: str = Field(default="", max_length=2000)
     store_url: str = Field(..., min_length=8, max_length=500)
+    send_push_notification: bool = True

@@ -1023,6 +1023,7 @@
                     <option value="otp_login">WhatsApp OTP</option>
                     <option value="daily_ideas">Daily AI Ideas</option>
                     <option value="admin_broadcast">Admin Broadcast</option>
+                    <option value="app_update">App Update Alert</option>
                   </select>
                   <button class="btn btn-danger btn-sm" id="truncate-notifs-btn">🗑 Truncate Logs</button>
                 </div>
@@ -1082,6 +1083,10 @@
                 <label style="display:flex;align-items:center;gap:8px;cursor:pointer;font-weight:700;font-size:13px;">
                   <input type="checkbox" id="av-active" checked style="width:17px;height:17px;accent-color:var(--primary);" />
                   ✅ Enable Version Check Prompt
+                </label>
+                <label style="display:flex;align-items:center;gap:8px;cursor:pointer;font-weight:700;font-size:13px;">
+                  <input type="checkbox" id="av-send-push" checked style="width:17px;height:17px;accent-color:var(--success);" />
+                  🔔 Send Push Notification to All Users on Save
                 </label>
               </div>
 
@@ -1326,6 +1331,7 @@
             update_title: document.getElementById('av-title').value.trim() || 'New Update Available!',
             update_message: document.getElementById('av-msg').value.trim(),
             release_notes: document.getElementById('av-notes').value.trim(),
+            send_push_notification: document.getElementById('av-send-push').checked,
           }),
         });
         toast(res.message || 'App version config saved!');
