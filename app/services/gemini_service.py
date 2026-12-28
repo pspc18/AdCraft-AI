@@ -19,6 +19,11 @@ from app.schemas import (
     AdScriptGenerateResponse,
     AiBusinessBriefRequest,
     AiBusinessBriefResponse,
+    AiGrammarCheckRequest,
+    AiGrammarCheckResponse,
+    AiOverviewSuggestionsRequest,
+    AiOverviewSuggestionsResponse,
+    AiVoiceTranscribeResponse,
     BannerGenerateRequest,
     DailyPosterIdeaItem,
     DailyPosterIdeasRequest,
@@ -527,6 +532,159 @@ def generate_ai_business_brief(req: AiBusinessBriefRequest) -> AiBusinessBriefRe
         preferred_cta=_strip_hex_and_meta(str(parsed.get("preferred_cta") or "Contact Us Today"))[:100],
         trust_proof_suggestion=_strip_hex_and_meta(str(parsed.get("trust_proof_suggestion") or ""))[:240],
     )
+
+
+def generate_business_overview_suggestions(
+    req: AiOverviewSuggestionsRequest,
+) -> AiOverviewSuggestionsResponse:
+    """
+    Given just a Brand Name (e.g., 'Rukmani Software', 'Glow Studio', 'Apex Solar'),
+    intelligently infers the business domain and suggests 3 distinct, professional
+    'What Does Your Business Do?' overviews the user can tap to fill instantly.
+    """
+    client = _get_genai_client()
+    system_instruction = (
+        "You are a senior brand copywriter helping a business owner quickly write their "
+        "'What Does Your Business Do?' overview based on their Brand Name.\n"
+        "Analyze the clues in the Brand Name (e.g., 'Software', 'Clinic', 'Jewellers', 'Cafe', "
+        "'Academy', 'Solar', 'Motors', 'Mart', or general name) and return 3 distinct, crisp, "
+        "professional 1-to-2 sentence business descriptions (each 18-36 words) that cover likely "
+        "angles/positioning for this brand so the owner can tap the closest one and tweak it.\n"
+        "ZERO generic AI clichés ('zero friction', 'next-gen', 'elevate your'). Write clear, authentic "
+        "business English (or match requested language if Hindi/Hinglish).\n"
+        'Return strict JSON: {"suggestions": ["...", "...", "..."]}'
+    )
+    user_prompt = (
+        f"Brand Name: {req.business_name.strip()}\n"
+        f"Optional Category Hint: {req.industry_category.strip() or 'Infer intelligently from the Brand Name'}\n"
+        f"Language Style: {req.language or 'English'}\n"
+    )
+    resp = client.models.generate_content(
+        model=settings.GEMINI_TEXT_MODEL,
+        contents=user_prompt,
+        config=types.GenerateContentConfig(
+            system_instruction=system_instruction,
+            response_mime_type="application/json",
+            temperature=0.78,
+        ),
+    )
+    parsed = json.loads((resp.text or "").strip())
+    items = [
+        _strip_hex_and_meta(str(x).strip())[:320]
+        for x in (parsed.get("suggestions") or [])
+        if str(x).strip()
+    ][:3]
+    if not items:
+        raise RuntimeError("AI returned empty overview suggestions.")
+    return AiOverviewSuggestionsResponse(suggestions=items)
+
+
+def check_and_fix_grammar(req: AiGrammarCheckRequest) -> AiGrammarCheckResponse:
+    """
+    Polishes spelling, grammar, punctuation, and sentence clarity for any business
+    onboarding or ad-brief input while preserving the user's exact brand names,
+    product names, offers, numbers, and natural language style (English/Hinglish/Hindi).
+    """
+    original = req.text.strip()
+    client = _get_genai_client()
+    system_instruction = (
+        "You are an expert professional copyeditor for business and marketing inputs.\n"
+        "Your job is to fix spelling mistakes, grammatical errors, awkward phrasing, capitalization, "
+        "and punctuation in the user's text so it reads cleanly and professionally.\n"
+        "STRICT RULES:\n"
+        "1. Preserve ALL proper nouns (brand names, city names, product names like College ERP / School ERP, phone numbers, URLs, prices/discounts).\n"
+        "2. Preserve the user's language (if English -> clean professional English; if Hinglish -> crisp natural Hinglish; if Hindi -> clean Hindi).\n"
+        "3. Keep the output concise and matching the expected format of the field (if comma-separated list of products, keep it comma-separated!).\n"
+        "4. Do NOT add fake facts, extra offers, or quotation marks around the whole answer.\n\n"
+        'Return strict JSON with EXACT keys:\n'
+        '- "corrected_text": The polished text\n'
+        '- "had_changes": boolean (true if any spelling/grammar/punctuation correction was made, false if already clean)\n'
+        '- "summary": Short 4-10 word summary of what was fixed (e.g., "Fixed spelling, capitalization & grammar" or "Already grammatically clean!")'
+    )
+    user_prompt = (
+        f"Field Name: {req.field_label}\n"
+        f"Business Name Context: {req.business_name or 'N/A'}\n"
+        f"Language Vibe: {req.language or 'English'}\n"
+        f"Original User Text:\n{original}\n"
+    )
+    resp = client.models.generate_content(
+        model=settings.GEMINI_TEXT_MODEL,
+        contents=user_prompt,
+        config=types.GenerateContentConfig(
+            system_instruction=system_instruction,
+            response_mime_type="application/json",
+            temperature=0.2,
+        ),
+    )
+    parsed = json.loads((resp.text or "").strip())
+    corrected = str(parsed.get("corrected_text") or original).strip()
+    had_changes = bool(parsed.get("had_changes")) or (corrected != original)
+    summary = str(
+        parsed.get("summary")
+        or ("Grammar & spelling polished!" if had_changes else "Already grammatically clean!")
+    ).strip()[:120]
+    return AiGrammarCheckResponse(
+        corrected_text=corrected,
+        had_changes=had_changes,
+        summary=summary,
+    )
+
+
+def transcribe_business_voice_audio(
+    audio_bytes: bytes,
+    mime_type: str,
+    *,
+    field_label: str = "Business Detail",
+    business_name: str = "",
+    language: str = "English",
+) -> AiVoiceTranscribeResponse:
+    """
+    Transcribes spoken voice input (Hindi, Hinglish, or English) using Gemini multimodal
+    audio understanding and automatically cleans spelling & grammar for the target field.
+    """
+    client = _get_genai_client()
+    prompt = (
+        f"Listen carefully to this voice recording for the mobile form field '{field_label}' "
+        f"(Brand context: '{business_name or 'Business'}', Preferred language style: {language}).\n"
+        "1. Transcribe accurately what the speaker said (supports Indian English, Hinglish, and Hindi).\n"
+        "2. Clean up filler words ('um', 'uh', 'matlab'), fix spelling & grammar, and format cleanly "
+        "for this exact form field (e.g., if the field is Products/Services, format items cleanly separated by commas; "
+        "if it is a phone number or website, format it cleanly).\n"
+        'Return strict JSON with keys: "text" (raw clean transcript), "corrected_text" (grammar-polished final text ready for the input field), "language_detected" ("English"|"Hinglish"|"Hindi").'
+    )
+    candidates = _unique_models([
+        "gemini-2.5-flash",
+        settings.GEMINI_TEXT_MODEL,
+        "gemini-2.5-flash-lite",
+    ])
+    last_err: Optional[Exception] = None
+    for mdl in candidates:
+        try:
+            resp = client.models.generate_content(
+                model=mdl,
+                contents=[
+                    types.Part.from_bytes(data=audio_bytes, mime_type=mime_type or "audio/mp4"),
+                    prompt,
+                ],
+                config=types.GenerateContentConfig(
+                    response_mime_type="application/json",
+                    temperature=0.2,
+                ),
+            )
+            parsed = json.loads((resp.text or "").strip())
+            raw_txt = str(parsed.get("text") or "").strip()
+            polished = str(parsed.get("corrected_text") or raw_txt).strip()
+            if not polished:
+                raise RuntimeError("Could not hear clear speech in the recording.")
+            return AiVoiceTranscribeResponse(
+                text=raw_txt or polished,
+                corrected_text=polished,
+                language_detected=str(parsed.get("language_detected") or language)[:30],
+            )
+        except Exception as exc:
+            logger.warning("Voice transcription model %s failed: %s", mdl, exc)
+            last_err = exc
+    raise RuntimeError(f"Voice transcription failed: {last_err}")
 
 
 def generate_offer_suggestions(req: OfferSuggestionsRequest) -> OfferSuggestionsResponse:

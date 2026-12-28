@@ -148,6 +148,35 @@ class AiBusinessBriefResponse(BaseModel):
     trust_proof_suggestion: str = ""
 
 
+class AiOverviewSuggestionsRequest(BaseModel):
+    business_name: str = Field(..., min_length=2, max_length=150)
+    industry_category: str = Field(default="", max_length=120)
+    language: str = Field(default="English", max_length=30)
+
+
+class AiOverviewSuggestionsResponse(BaseModel):
+    suggestions: List[str] = Field(default_factory=list)
+
+
+class AiGrammarCheckRequest(BaseModel):
+    text: str = Field(..., min_length=2, max_length=2000)
+    field_label: str = Field(default="Business Detail", max_length=120)
+    business_name: str = Field(default="", max_length=150)
+    language: str = Field(default="English", max_length=30)
+
+
+class AiGrammarCheckResponse(BaseModel):
+    corrected_text: str
+    had_changes: bool = False
+    summary: str = ""
+
+
+class AiVoiceTranscribeResponse(BaseModel):
+    text: str
+    corrected_text: str
+    language_detected: str = "English"
+
+
 class DailyPosterIdeaItem(BaseModel):
     id: str
     badge: str = "AI IDEA"

@@ -1,6 +1,6 @@
 import json
 from pathlib import Path
-from fastapi import APIRouter, Depends, File, HTTPException, UploadFile, status
+from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile, status
 from fastapi.responses import FileResponse
 from sqlalchemy.orm import Session
 
@@ -11,6 +11,11 @@ from app.models import BusinessProfile, NotificationLog, User
 from app.schemas import (
     AiBusinessBriefRequest,
     AiBusinessBriefResponse,
+    AiGrammarCheckRequest,
+    AiGrammarCheckResponse,
+    AiOverviewSuggestionsRequest,
+    AiOverviewSuggestionsResponse,
+    AiVoiceTranscribeResponse,
     BusinessProfileIn,
     BusinessProfileOut,
     DailyPosterIdeasRequest,
@@ -21,9 +26,12 @@ from app.schemas import (
 )
 from app.services.fcm_service import notify_user_async
 from app.services.gemini_service import (
+    check_and_fix_grammar,
     generate_ai_business_brief,
+    generate_business_overview_suggestions,
     generate_daily_poster_ideas,
     generate_offer_suggestions,
+    transcribe_business_voice_audio,
 )
 from app.services.image_service import compress_and_save_logo
 
@@ -244,6 +252,75 @@ def ai_business_brief_assist(
         raise HTTPException(
             status_code=status.HTTP_502_BAD_GATEWAY,
             detail=f"Could not generate AI business brief: {exc}",
+        ) from exc
+
+
+@router.post("/ai-overview-suggestions", response_model=AiOverviewSuggestionsResponse)
+def ai_business_overview_suggestions(
+    payload: AiOverviewSuggestionsRequest,
+    current_user: User = Depends(get_current_user),
+) -> AiOverviewSuggestionsResponse:
+    """
+    Suggests 3 professional 'What Does Your Business Do?' overviews immediately
+    based on the user's Brand Name.
+    """
+    try:
+        return generate_business_overview_suggestions(payload)
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=f"Could not generate overview suggestions: {exc}",
+        ) from exc
+
+
+@router.post("/ai-check-grammar", response_model=AiGrammarCheckResponse)
+def ai_check_grammar(
+    payload: AiGrammarCheckRequest,
+    current_user: User = Depends(get_current_user),
+) -> AiGrammarCheckResponse:
+    """
+    Fixes spelling, grammar, punctuation & phrasing for any business input field
+    while keeping brand names, products, prices & language intact.
+    """
+    try:
+        return check_and_fix_grammar(payload)
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=f"Grammar check failed: {exc}",
+        ) from exc
+
+
+@router.post("/ai-voice-transcribe", response_model=AiVoiceTranscribeResponse)
+async def ai_voice_transcribe(
+    file: UploadFile = File(...),
+    field_label: str = Form("Business Detail"),
+    business_name: str = Form(""),
+    language: str = Form("English"),
+    current_user: User = Depends(get_current_user),
+) -> AiVoiceTranscribeResponse:
+    """
+    Transcribes a short spoken voice recording (Hindi / Hinglish / English) into
+    clean, grammar-checked text ready to fill any onboarding form field.
+    """
+    raw_bytes = await file.read()
+    if not raw_bytes or len(raw_bytes) > 12 * 1024 * 1024:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Invalid or empty voice recording (max 12 MB).",
+        )
+    try:
+        return transcribe_business_voice_audio(
+            raw_bytes,
+            file.content_type or "audio/mp4",
+            field_label=field_label,
+            business_name=business_name,
+            language=language,
+        )
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=f"Voice transcription failed: {exc}",
         ) from exc
 
 
